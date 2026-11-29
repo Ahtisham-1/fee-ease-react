@@ -457,3 +457,90 @@ def test_school_owned_lists_lookups_and_writes_stay_within_school():
                 if school is not None:
                     session.delete(school)
             session.commit()
+
+
+def test_create_parent_and_student_work_without_client_school_id():
+    suffix = uuid4().hex
+    school = School(name=f"No client school_id {suffix}")
+    parent_phone = f"+917{int(suffix[:8], 16) % 1_000_000_000:09d}"
+    admin_id = None
+    school_id = None
+    created_parent_id = None
+    created_student_id = None
+
+    with Session(engine) as session:
+        session.add(school)
+        session.commit()
+        session.refresh(school)
+        assert school.id is not None
+        school_id = school.id
+
+        admin = User(
+            email=f"no-school-field-{suffix}@example.com",
+            hashed_password="not-used",
+            role="admin",
+            school_id=school_id,
+        )
+        session.add(admin)
+        session.commit()
+        session.refresh(admin)
+        assert admin.id is not None
+        admin_id = admin.id
+        admin_token = create_access_token({"sub": admin.email})
+
+    try:
+        with TestClient(app) as client:
+            headers = {"Authorization": f"Bearer {admin_token}"}
+
+            parent_response = client.post(
+                "/api/parents/",
+                headers=headers,
+                json={"name": f"Parent {suffix}", "phone": parent_phone},
+            )
+            assert parent_response.status_code == 200
+            parent_data = parent_response.json()
+            created_parent_id = parent_data["id"]
+            assert parent_data["school_id"] == school_id
+
+            student_response = client.post(
+                "/api/students/",
+                headers=headers,
+                json={
+                    "student_name": f"Student {suffix}",
+                    "parent_id": created_parent_id,
+                    "phone": parent_phone,
+                    "grade": "5",
+                    "tuition_fee": 1500,
+                    "has_transport": False,
+                    "transport_fee": 0,
+                },
+            )
+            assert student_response.status_code == 200
+            student_data = student_response.json()
+            created_student_id = student_data["id"]
+            assert student_data["school_id"] == school_id
+    finally:
+        with Session(engine) as session:
+            if created_student_id is not None:
+                student = session.get(StudentBlueprint, created_student_id)
+                if student is not None:
+                    session.delete(student)
+            session.flush()
+
+            if admin_id is not None:
+                admin_user = session.get(User, admin_id)
+                if admin_user is not None:
+                    session.delete(admin_user)
+            session.flush()
+
+            if created_parent_id is not None:
+                parent = session.get(ParentBlueprint, created_parent_id)
+                if parent is not None:
+                    session.delete(parent)
+            session.flush()
+
+            if school_id is not None:
+                saved_school = session.get(School, school_id)
+                if saved_school is not None:
+                    session.delete(saved_school)
+            session.commit()

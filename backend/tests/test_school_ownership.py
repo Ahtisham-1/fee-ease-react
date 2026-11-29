@@ -3,7 +3,8 @@ from unittest.mock import Mock
 
 from app.models import fee as fee_models
 from app.models import payment as payment_models
-from app.models.parent import ParentBlueprint  # noqa: F401
+from app.models.parent import ParentBlueprint, ParentCreate, ParentUpdate  # noqa: F401
+from app.models.student import StudentCreate, StudentUpdate
 from app.routes.fees import create_fees
 from app.models.school import School  # noqa: F401
 
@@ -45,3 +46,10 @@ def test_new_fee_takes_school_id_from_its_student():
 
     assert fee.student_id == 123
     assert fee.school_id == 9
+
+
+def test_school_id_is_not_accepted_in_parent_or_student_write_schemas():
+    assert "school_id" not in ParentCreate.model_fields
+    assert "school_id" not in ParentUpdate.model_fields
+    assert "school_id" not in StudentCreate.model_fields
+    assert "school_id" not in StudentUpdate.model_fields
