@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import col, select
 
 from app.database import SessionDep
-from app.models.parent import ParentBlueprint, ParentUpdate
+from app.models.parent import ParentBlueprint, ParentUpdate, ParentCreate
 from app.security import CurrentUser, normalize_phone, require_admin
 
 router = APIRouter(
@@ -13,25 +13,26 @@ router = APIRouter(
 # ------------ PARENT ENDPOINTS -----------
 @router.post("/", response_model=ParentBlueprint)
 def create_parent(
-    parent: ParentBlueprint, session: SessionDep, current_user: CurrentUser
+    payload: ParentCreate, session: SessionDep, current_user: CurrentUser
 ):
-    parent.phone = normalize_phone(parent.phone)
+    phone = normalize_phone(payload.phone)
     if current_user.school_id is None:
         raise HTTPException(status_code=403, detail="Admin is not assigned to a school")
-    parent.school_id = current_user.school_id
     existing_parent = session.exec(
         select(ParentBlueprint).where(
-            ParentBlueprint.phone == parent.phone,
+            ParentBlueprint.phone == phone,
             ParentBlueprint.school_id == current_user.school_id,
         )
     ).first()
     if existing_parent:
         return existing_parent
-    else:
-        session.add(parent)
-        session.commit()
-        session.refresh(parent)
-        return parent
+    parent = ParentBlueprint(
+        name=payload.name, phone=phone, school_id=current_user.school_id
+    )
+    session.add(parent)
+    session.commit()
+    session.refresh(parent)
+    return parent
 
 
 @router.get("/", response_model=list[ParentBlueprint])
