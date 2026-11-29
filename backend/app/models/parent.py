@@ -4,7 +4,7 @@ from sqlmodel import Field, Relationship, SQLModel
 
 if TYPE_CHECKING:
     from app.models.student import StudentBlueprint
-
+ 
 
 # Parent Blueprint
 class ParentBlueprint(SQLModel, table=True):
@@ -19,3 +19,8 @@ class ParentBlueprint(SQLModel, table=True):
 class ParentUpdate(SQLModel):
     name: str
     phone: str
+
+
+class ParentCreate(SQLModel):
+    name:str
+    phone:str

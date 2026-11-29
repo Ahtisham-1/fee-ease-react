@@ -31,3 +31,13 @@ class StudentUpdate(SQLModel):
     tuition_fee: int | None = None
     has_transport: bool | None = None
     transport_fee: int | None = None
+
+
+class StudentCreate(SQLModel):
+    parent_id: int | None = None
+    student_name: str
+    phone: str
+    grade: str
+    tuition_fee: int
+    has_transport: bool = False
+    transport_fee: int = 0
