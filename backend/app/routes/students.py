@@ -6,7 +6,7 @@ from sqlmodel import col, select
 from app.database import SessionDep
 from app.models.fee import FeeObligation
 from app.models.parent import ParentBlueprint
-from app.models.student import StudentBlueprint, StudentUpdate
+from app.models.student import StudentBlueprint, StudentUpdate, StudentCreate
 from app.security import CurrentUser, get_current_user, require_admin
 
 router = APIRouter(
@@ -52,15 +52,15 @@ def read_students(
     "/", response_model=StudentBlueprint, dependencies=[Depends(require_admin)]
 )
 def create_student(
-    student: StudentBlueprint, session: SessionDep, current_user: CurrentUser
+    payload: StudentCreate, session: SessionDep, current_user: CurrentUser
 ):
     if current_user.school_id is None:
         raise HTTPException(403, detail="Admin not assigned to a school")
-    if student.parent_id is not None:
-        parent = session.get(ParentBlueprint, student.parent_id)
+    if payload.parent_id is not None:
+        parent = session.get(ParentBlueprint, payload.parent_id)
         if not parent or parent.school_id != current_user.school_id:
             raise HTTPException(status_code=404, detail="Parent not found")
-    student.school_id = current_user.school_id
+    student = StudentBlueprint(**payload.model_dump(), school_id=current_user.school_id)
     # Put it in the cart
     session.add(student)
     # Hit "save"
