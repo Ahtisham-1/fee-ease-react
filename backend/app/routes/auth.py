@@ -13,7 +13,7 @@ from app.models.email_otp import OTP, OTPVerifyRequest
 from app.models.parent import ParentBlueprint
 from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP, PhoneOTPRequest, PhoneOTPVerifyRequest
-from app.models.user import Token, User, UserRegister
+from app.models.user import AdminCreate, Token, User, UserRegister, UserResponse
 from app.rate_limiter import get_client_ip, is_rate_limited
 from app.security import (
     CurrentUser,
@@ -23,6 +23,7 @@ from app.security import (
     normalize_email,
     normalize_phone,
     protect_otp,
+    require_admin,
     verify_password,
 )
 from app.sms_service import send_otp_sms
@@ -343,3 +344,35 @@ def verify_phone_otp(
         session.rollback()
         raise HTTPException(500, detail="Could not link parent account")
     return {"message": "Parent account linked successfully", "Parent_id": parent.id}
+
+
+@router.post("/admins", response_model=UserResponse)
+def create_school_admin(
+    payload: AdminCreate,
+    current_admin: Annotated[User, Depends(require_admin)],
+    session: SessionDep,
+):
+    email = normalize_email(payload.email)
+    if len(payload.password) < 8:
+        raise HTTPException(
+            status_code=400, detail="Password must contain at least 8 characters"
+        )
+
+    existing_user = session.exec(select(User).where(User.email == email)).first()
+    if existing_user:
+        raise HTTPException(status_code=409, detail="Email already registered")
+
+    new_admin = User(
+        email=email,
+        hashed_password=hash_password(payload.password),
+        role="admin",
+        school_id=current_admin.school_id,
+    )
+    session.add(new_admin)
+    try:
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise HTTPException(status_code=500, detail="Could not create admin account")
+    session.refresh(new_admin)
+    return new_admin

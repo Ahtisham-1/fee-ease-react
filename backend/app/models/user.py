@@ -27,6 +27,7 @@ class UserResponse(SQLModel):
     email: str
     role: str
     parent_id: int | None = None
+    school_id: int | None = None
 
 
 class Token(SQLModel):
