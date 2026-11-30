@@ -77,6 +77,11 @@ def require_admin(current_user: CurrentUser) -> User:
             status_code=403,
             detail="You are not authorized to do this!",
         )
+    if current_user.school_id is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Admin is not assigned to a school",
+        )
     return current_user
 
 
