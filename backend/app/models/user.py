@@ -10,11 +10,16 @@ class User(SQLModel, table=True):
     school_id: int | None = Field(default=None, foreign_key="school.id")
 
 
+# Public signup accepts only email and password; backend forces role="parent".
 class UserRegister(SQLModel):
     email: str
     password: str
-    role: str = "parent"
-    parent_id: int | None = None
+
+
+# Admin-only creation input; backend derives school_id from the logged-in admin.
+class AdminCreate(SQLModel):
+    email: str
+    password: str
 
 
 class UserResponse(SQLModel):
