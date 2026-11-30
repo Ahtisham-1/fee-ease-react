@@ -6,14 +6,14 @@ from app.models.parent import ParentBlueprint
 from app.models.school import School
 from app.models.student import StudentBlueprint
 from app.models.user import User
-from app.security import hash_password
+from app.security import hash_password, normalize_email
 from sqlmodel import Session, select
 
 
 def main() -> None:
     school_name = input("School name: ").strip()
-    admin_email = input("Admin email: ").strip().lower()
-    admin_password = getpass("Admin password")
+    admin_email = normalize_email(input("Admin email: "))
+    admin_password = getpass("Admin password: ")
     if not school_name or not admin_email or not admin_password:
         raise ValueError("School name, email, and password are required")
     if len(admin_password) < 8:
@@ -40,7 +40,7 @@ def main() -> None:
         )
         session.add(admin)
         session.commit()
-        print(f"created school {school.name}with admin {admin.email}")
+        print(f"Created school {school.name} with admin {admin.email}")
 
 
 if __name__ == "__main__":
