@@ -100,10 +100,10 @@ def generate_otp() -> str:
     return otp
 
 
-def protect_otp(otp: str, phone: str) -> str:
+def protect_otp(otp: str, identifier: str) -> str:
     if not OTP_SECRET:
         raise RuntimeError("PHONE_OTP_SECRET environment variable is not set")
-    message = f"{phone}:{otp}".encode("utf-8")
+    message = f"{identifier}:{otp}".encode("utf-8")
     secret_key = OTP_SECRET.encode("utf-8")
 
     return hmac.new(
