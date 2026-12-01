@@ -6,11 +6,10 @@ FeeEase is a school fee-management platform for schools in Kashmir. It enables a
 
 ## Current Project Status
 
-- **Current feature:** Feature 12, School Isolation, is complete.
-- **Verification:** The backend suite has 24 tests and the latest full run passed all 24. It includes 15 focused phone OTP tests; broader production coverage is still needed.
+- **Current features:** Feature 12 (School Isolation), Feature 13 (Controlled Admin Onboarding), and Feature 14 (OTP Security Hardening) are complete for the current development scope.
+- **Verification:** The backend suite has 35 tests and the latest full run passed all 35 (covering school isolation, controlled admin onboarding, PostgreSQL-backed rate limiting, email OTP verification/concurrency, and phone OTP linking/concurrency).
 - **SMS delivery:** The console provider is intentional during development. A real SMS provider is deferred.
-- **Feature numbering:** Feature 12 follows the numbered Feature notes in Obsidian. The older 12-phase Masterplan uses a different numbering system.
-- **Feature 12 progress:** Chunks 12.1–12.7 are complete. School-owned collection lists, ID-based lookups, and writes are scoped to the user's school. Two-school integration tests verify blocked reads and writes leave other-school records unchanged.
+- **Feature numbering:** Features 11–14 follow the numbered Feature notes in Obsidian. Under `6-Month-Roadmap.md`, new FeeEase school CRUD features (Features 15–20) are paused after this hardening phase.
 - **Local database:** Docker Compose exposes PostgreSQL on host port `5433` because another PostgreSQL service uses `5432`. The local backend `.env` points to Neon and should not be committed.
 
 ## Stack and Versions
@@ -68,6 +67,7 @@ FEE-EASE-PROJECT/
 │   │   │   ├── payment.py             # Payment table
 │   │   │   ├── email_otp.py           # Email OTP table
 │   │   │   ├── phone_otp.py           # Phone OTP table for parent linking
+│   │   │   ├── rate_limit.py          # Persistent IP rate-limit events table
 │   │   │   └── pending_registration.py # Registration awaiting email verification
 │   │   └── routes/                    # HTTP API endpoint handlers
 │   │       ├── __init__.py            # Router package
@@ -80,20 +80,24 @@ FEE-EASE-PROJECT/
 │   │   ├── README                    # Migration folder notes
 │   │   ├── env.py                    # Loads application models and database settings
 │   │   ├── script.py.mako            # Template for new migration files
-│   │   └── versions/                 # Seven database schema migrations
+│   │   └── versions/                 # Eight database schema migrations
 │   │       ├── 063c15ecffda_record_current_database_schema.py
 │   │       ├── 327151d03f78_add_created_at_to_phone_otp.py
 │   │       ├── 5596ae7a6d80_replace_readable_email_otp_with_hash.py
 │   │       ├── a1a85880649e_add_email_otp_creation_timestamp.py
 │   │       ├── f52c88c4fade_make_phone_otp_timestamps_timezone_aware.py
 │   │       ├── 30fd4a0aee93_add_school_active_status_and_creation_.py
-│   │       └── 77119301ba2c_add_school_ids_to_fees_payments.py
+│   │       ├── 77119301ba2c_add_school_ids_to_fees_payments.py
+│   │       └── b2a0670f8e61_add_rate_limit_event_table.py
 │   ├── scripts/                       # Setup and maintenance commands
 │   │   ├── cleanup_expired_otps.py    # Deletes expired OTP records
 │   │   └── create_admin.py            # Creates the initial school and admin account
 │   └── tests/                         # Automated backend tests
+│       ├── test_admin_onboarding.py   # Controlled admin onboarding privilege tests
+│       ├── test_email_otp.py          # Email OTP expiry, lockout, and concurrency tests
 │       ├── test_otp_lifecycle.py      # OTP lifecycle tests
 │       ├── test_phone_otp_concurrency.py # Phone OTP linking and concurrent reuse tests
+│       ├── test_rate_limiter.py       # PostgreSQL IP rate-limiter tests
 │       ├── test_school_identity.py    # School status and timestamp tests
 │       ├── test_school_ownership.py   # Required school IDs and safe write schemas
 │       ├── test_school_scoped_lists.py # Cross-school read/write denial and unchanged-record checks
@@ -270,6 +274,7 @@ The school identity and ownership model tests do not connect to a database. Run 
 | **OTP** | id (int) | - | email, otp_hash, expires_at, is_used, attempts, created_at |
 | **PendingRegistration** | id (int) | - | email, hashed_password, role, created_at, expires_at |
 | **PhoneOTP** | id (int) | user_id → User.id | user_id, phone, otp_hash, expires_at, is_used, attempts |
+| **RateLimitEvent** | id (int) | - | ip_address, created_at (timezone-aware UTC) |
 
 ### Feature 12.1 — School Ownership Boundary
 
@@ -304,6 +309,7 @@ School
 | POST | /verify_otp | None | Verify email OTP, finalize registration |
 | POST | /phone/send-otp | Required | Send SMS OTP for parent linking |
 | POST | /phone/verify-otp | Required | Verify phone OTP, link parent account |
+| POST | /admins | Admin only | Create another admin inside the caller's school |
 
 ### Students Router (`/api/students`)
 
@@ -364,7 +370,7 @@ School
 
 5. **FIFO payment allocation**: Payments are applied to oldest fees first (chronological). The frontend provides this calculation in `feeCalculator.ts`.
 
-6. **Rate limiting**: Registration uses IP-based rate limiting (5 requests per 10 minutes) to prevent abuse.
+6. **Rate limiting**: Registration and phone OTP requests use PostgreSQL-backed IP rate limiting (5 requests per 10 minutes) that persists across server restarts.
 
 7. **School isolation**: Complete for the current school-owned models and routes. Features 12.4–12.6 scope collection lists, ID-based reads, and writes. Feature 12.7 tests cross-school denial, including checks that rejected writes do not change or create records. The Feature 12.3 migration was applied and its backfill verified locally.
 
@@ -378,7 +384,7 @@ School
 
 4. **Email service dependency**: Brevo API key required for email OTP delivery. Missing keys cause errors.
 
-5. **No automated admin onboarding**: Admins must be created manually via scripts or direct database access.
+5. **First school bootstrap is CLI-driven**: Initial schools and their first admins are created privately via `scripts/create_admin.py`; existing school admins can then create additional school-scoped admins via `POST /api/auth/admins`.
 
 6. **Payment gateway not integrated**: Payments are simulated. Real payment gateway verification and settlement planned for Feature 20.
 
