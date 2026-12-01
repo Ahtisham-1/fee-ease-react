@@ -148,7 +148,10 @@ def verify_otp_email(
 ):
     email = normalize_email(request.email)
     db_otp = session.exec(
-        select(OTP).where(OTP.email == email).order_by(col(OTP.id).desc())
+        select(OTP)
+        .where(OTP.email == email)
+        .order_by(col(OTP.id).desc())
+        .with_for_update()
     ).first()
 
     if db_otp is None:
