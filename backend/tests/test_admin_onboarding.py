@@ -10,6 +10,7 @@ from app.database import engine
 from app.main import app
 from app.models.email_otp import OTP
 from app.models.pending_registration import PendingRegistration
+from app.models.rate_limit import RateLimitEvent
 from app.models.school import School
 from app.models.user import AdminCreate, User, UserRegister
 from app.routes import auth
@@ -157,6 +158,10 @@ def test_controlled_admin_onboarding_privilege_boundaries(monkeypatch):
                 select(OTP).where(OTP.email == normalized_signup_email)
             ).all():
                 session.delete(otp)
+            for rate_event in session.exec(
+                select(RateLimitEvent).where(RateLimitEvent.ip_address == "testclient")
+            ).all():
+                session.delete(rate_event)
             for pending in session.exec(
                 select(PendingRegistration).where(
                     PendingRegistration.email == normalized_signup_email

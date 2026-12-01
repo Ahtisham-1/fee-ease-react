@@ -1,29 +1,42 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Request
+from sqlmodel import Session, col, delete, func, select
+
+from app.database import engine
+from app.models.rate_limit import RateLimitEvent
 
 REQUEST_LIMIT = 5
 
 WINDOW_SECONDS = 600
 
-request_history: dict[str, list[datetime]] = {}
-
 
 def is_rate_limited(ip_address: str) -> bool:
     now = datetime.now(timezone.utc)
-
     window_start = now - timedelta(seconds=WINDOW_SECONDS)
-    recent_requests = [
-        request_time
-        for request_time in request_history.get(ip_address, [])
-        if request_time > window_start
-    ]
-    if len(recent_requests) >= REQUEST_LIMIT:
-        request_history[ip_address] = recent_requests
-        return True
-    recent_requests.append(now)
-    request_history[ip_address] = recent_requests
-    return False
+
+    with Session(engine) as session:
+        session.exec(
+            delete(RateLimitEvent).where(
+                col(RateLimitEvent.created_at) <= window_start
+            )
+        )
+        recent_count = session.exec(
+            select(func.count())
+            .select_from(RateLimitEvent)
+            .where(
+                RateLimitEvent.ip_address == ip_address,
+                col(RateLimitEvent.created_at) > window_start,
+            )
+        ).one()
+
+        if recent_count >= REQUEST_LIMIT:
+            session.commit()
+            return True
+
+        session.add(RateLimitEvent(ip_address=ip_address, created_at=now))
+        session.commit()
+        return False
 
 
 def get_client_ip(request: Request) -> str:
