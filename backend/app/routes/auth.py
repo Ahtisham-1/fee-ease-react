@@ -30,6 +30,7 @@ from app.sms_service import send_otp_sms
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
+EMAIL_OTP_EXPIRY_MINUTES = 5
 
 
 # Email OTP
@@ -88,13 +89,13 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
         hashed_password=hash_password(payload.password),
         role="parent",
         created_at=now,
-        expires_at=now + timedelta(minutes=1),
+        expires_at=now + timedelta(minutes=EMAIL_OTP_EXPIRY_MINUTES),
     )
     code = generate_otp()
     new_otp = OTP(
         email=email,
         otp_hash=protect_otp(code, email),
-        expires_at=now + timedelta(minutes=1),
+        expires_at=now + timedelta(minutes=EMAIL_OTP_EXPIRY_MINUTES),
         created_at=now,
     )
     session.add(pending_registration)
