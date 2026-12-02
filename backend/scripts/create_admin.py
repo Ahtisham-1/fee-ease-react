@@ -6,7 +6,7 @@ from app.models.parent import ParentBlueprint
 from app.models.school import School
 from app.models.student import StudentBlueprint
 from app.models.user import User
-from app.security import hash_password, normalize_email
+from app.security import hash_password, normalize_email, validate_password_strength
 from sqlmodel import Session, select
 
 
@@ -16,8 +16,7 @@ def main() -> None:
     admin_password = getpass("Admin password: ")
     if not school_name or not admin_email or not admin_password:
         raise ValueError("School name, email, and password are required")
-    if len(admin_password) < 8:
-        raise ValueError("Password must contain at least 8 characters")
+    validate_password_strength(admin_password)
     with Session(engine) as session:
         existing_school = session.exec(
             select(School).where(School.name == school_name)

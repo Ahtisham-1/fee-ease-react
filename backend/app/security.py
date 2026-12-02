@@ -34,6 +34,17 @@ def hash_password(password: str) -> str:
     return hashed_bytes.decode("utf-8")
 
 
+def validate_password_strength(password: str) -> str:
+    """Require at least 8 characters with both letters and digits."""
+    if len(password) < 8:
+        raise ValueError("Password must contain at least 8 characters")
+    if not any(ch.isalpha() for ch in password) or not any(
+        ch.isdigit() for ch in password
+    ):
+        raise ValueError("Password must include at least one letter and one number")
+    return password
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     password_bytes = plain_password.encode("utf-8")
     hashed_bytes = hashed_password.encode("utf-8")

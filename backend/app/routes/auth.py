@@ -26,6 +26,7 @@ from app.security import (
     normalize_phone,
     protect_otp,
     require_admin,
+    validate_password_strength,
     verify_password,
 )
 from app.sms_service import send_otp_sms
@@ -47,6 +48,10 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
             detail="Too many registration requests. Please try again later",
         )
     email = normalize_email(payload.email)
+    try:
+        validate_password_strength(payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     now = datetime.now(timezone.utc)
     latest_otp = session.exec(
         select(OTP).where(OTP.email == email).order_by(col(OTP.id).desc())
@@ -363,10 +368,10 @@ def create_school_admin(
     session: SessionDep,
 ):
     email = normalize_email(payload.email)
-    if len(payload.password) < 8:
-        raise HTTPException(
-            status_code=400, detail="Password must contain at least 8 characters"
-        )
+    try:
+        validate_password_strength(payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     existing_user = session.exec(select(User).where(User.email == email)).first()
     if existing_user:
