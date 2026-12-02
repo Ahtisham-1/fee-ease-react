@@ -11,9 +11,10 @@ import jwt
 from dotenv import load_dotenv
 from fastapi import Depends, HTTPException
 from fastapi.security import OAuth2PasswordBearer
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from app.database import SessionDep
+from app.models.school import School
 from app.models.user import User
 
 load_dotenv()
@@ -65,7 +66,19 @@ def get_current_user(
     user = session.exec(select(User).where(User.email == email)).first()
     if user is None:
         raise credentials_exception
+    ensure_school_is_active(user, session)
     return user
+
+
+def ensure_school_is_active(user: User, session: Session) -> None:
+    if user.school_id is None:
+        return
+    school = session.get(School, user.school_id)
+    if not school or not school.is_active:
+        raise HTTPException(
+            status_code=403,
+            detail="School account is inactive",
+        )
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]

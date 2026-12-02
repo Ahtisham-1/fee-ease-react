@@ -13,11 +13,13 @@ from app.models.email_otp import OTP, OTPVerifyRequest
 from app.models.parent import ParentBlueprint
 from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP, PhoneOTPRequest, PhoneOTPVerifyRequest
+from app.models.school import School
 from app.models.user import AdminCreate, Token, User, UserRegister, UserResponse
 from app.rate_limiter import get_client_ip, is_rate_limited
 from app.security import (
     CurrentUser,
     create_access_token,
+    ensure_school_is_active,
     generate_otp,
     hash_password,
     normalize_email,
@@ -136,6 +138,7 @@ def login_user(
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    ensure_school_is_active(user, session)
 
     access_token = create_access_token(data={"sub": user.email, "role": user.role})
     return {"access_token": access_token, "token_type": "bearer"}
@@ -337,6 +340,9 @@ def verify_phone_otp(
     if len(matching_parents) != 1:
         raise HTTPException(400, detail="Verification failed")
     parent = matching_parents[0]
+    school = session.get(School, parent.school_id)
+    if not school or not school.is_active:
+        raise HTTPException(400, detail="Verification failed")
     current_user.parent_id = parent.id
     current_user.school_id = parent.school_id
     phone_otp.is_used = True
