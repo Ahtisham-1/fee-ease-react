@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import col, select
 
 from app.database import SessionDep
+from app.models.pagination import PaginatedResponse, paginate_query
 from app.models.parent import ParentBlueprint, ParentUpdate, ParentCreate
 from app.security import CurrentUser, normalize_phone, require_admin
 
@@ -35,7 +36,7 @@ def create_parent(
     return parent
 
 
-@router.get("/", response_model=list[ParentBlueprint])
+@router.get("/", response_model=PaginatedResponse[ParentBlueprint])
 def read_all_parents(
     session: SessionDep,
     current_user: CurrentUser,
@@ -43,18 +44,19 @@ def read_all_parents(
     limit: int = Query(default=50, ge=1, le=100),
     search: str | None = Query(default=None),
 ):
+    if current_user.school_id is None:
+        return PaginatedResponse(total=0, page=page, limit=limit, data=[])
     statement = select(ParentBlueprint).where(
         ParentBlueprint.school_id == current_user.school_id
     )
-    if search:
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
         statement = statement.where(
-            col(ParentBlueprint.name).ilike(f"%{search}%")
-            | col(ParentBlueprint.phone).ilike(f"%{search}%")
+            col(ParentBlueprint.name).ilike(pattern)
+            | col(ParentBlueprint.phone).ilike(pattern)
         )
-    offset = (page - 1) * limit
-    statement = statement.offset(offset).limit(limit)
-    parents = session.exec(statement).all()
-    return parents
+    statement = statement.order_by(col(ParentBlueprint.id))
+    return paginate_query(session, statement, page, limit)
 
 
 @router.get("/{parent_id}", response_model=ParentBlueprint)

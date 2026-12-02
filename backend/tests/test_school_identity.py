@@ -95,7 +95,8 @@ def test_inactive_school_blocks_login_and_authenticated_requests():
                 headers={"Authorization": f"Bearer {unlinked_token}"},
             )
             assert unlinked_students.status_code == 200
-            assert unlinked_students.json() == []
+            assert unlinked_students.json()["total"] == 0
+            assert unlinked_students.json()["data"] == []
     finally:
         with Session(engine) as session:
             for uid in (admin_id, unlinked_id):

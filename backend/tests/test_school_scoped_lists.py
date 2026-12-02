@@ -189,10 +189,15 @@ def test_school_owned_lists_lookups_and_writes_stay_within_school():
 
             parents = client.get("/api/parents/", headers=admin_headers)
             assert parents.status_code == 200
-            assert [row["school_id"] for row in parents.json()] == [school_a_id]
+            assert [row["school_id"] for row in parents.json()["data"]] == [school_a_id]
+
+            parent_students = client.get("/api/students/", headers=parent_headers)
+            assert parent_students.status_code == 200
+            assert [row["school_id"] for row in parent_students.json()["data"]] == [
+                school_a_id
+            ]
 
             for path, headers in (
-                ("/api/students/", parent_headers),
                 ("/api/fees/", admin_headers),
                 ("/api/fees/", parent_headers),
                 ("/api/payments/", admin_headers),
@@ -204,7 +209,7 @@ def test_school_owned_lists_lookups_and_writes_stay_within_school():
 
             students = client.get("/api/students/", headers=admin_headers)
             assert students.status_code == 200
-            assert [row["school_id"] for row in students.json()] == [school_a_id]
+            assert [row["school_id"] for row in students.json()["data"]] == [school_a_id]
 
             assert client.get(
                 f"/api/parents/{parent_a_id}", headers=admin_headers

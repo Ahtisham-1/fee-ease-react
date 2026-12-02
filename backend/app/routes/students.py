@@ -5,6 +5,7 @@ from sqlmodel import col, select
 
 from app.database import SessionDep
 from app.models.fee import FeeObligation
+from app.models.pagination import PaginatedResponse, paginate_query
 from app.models.parent import ParentBlueprint
 from app.models.student import StudentBlueprint, StudentUpdate, StudentCreate
 from app.security import CurrentUser, get_current_user, require_admin
@@ -15,7 +16,7 @@ router = APIRouter(
 
 
 # ------------- Student Endpoints------------
-@router.get("/", response_model=list[StudentBlueprint])
+@router.get("/", response_model=PaginatedResponse[StudentBlueprint])
 def read_students(
     session: SessionDep,
     current_user: CurrentUser,
@@ -24,28 +25,29 @@ def read_students(
     search: str | None = Query(default=None),
 ):
     if current_user.role == "admin":
+        if current_user.school_id is None:
+            return PaginatedResponse(total=0, page=page, limit=limit, data=[])
         statement = select(StudentBlueprint).where(
             StudentBlueprint.school_id == current_user.school_id
         )
-        if search:
-            statement = statement.where(
-                col(StudentBlueprint.student_name).ilike(f"%{search}%")
-            )
-        offset = (page - 1) * limit
-        statement = statement.offset(offset).limit(limit)
-        students = session.exec(statement).all()
-        return students
     elif current_user.role == "parent":
         if not current_user.parent_id or current_user.school_id is None:
-            return []
-        one_student = session.exec(
-            select(StudentBlueprint).where(
-                StudentBlueprint.parent_id == current_user.parent_id,
-                StudentBlueprint.school_id == current_user.school_id,
-            )
-        ).all()
-        return one_student
-    return []
+            return PaginatedResponse(total=0, page=page, limit=limit, data=[])
+        statement = select(StudentBlueprint).where(
+            StudentBlueprint.parent_id == current_user.parent_id,
+            StudentBlueprint.school_id == current_user.school_id,
+        )
+    else:
+        return PaginatedResponse(total=0, page=page, limit=limit, data=[])
+
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        statement = statement.where(
+            col(StudentBlueprint.student_name).ilike(pattern)
+            | col(StudentBlueprint.phone).ilike(pattern)
+        )
+    statement = statement.order_by(col(StudentBlueprint.id))
+    return paginate_query(session, statement, page, limit)
 
 
 @router.post(

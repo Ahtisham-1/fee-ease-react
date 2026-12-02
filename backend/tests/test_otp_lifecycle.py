@@ -205,7 +205,9 @@ def test_full_parent_registration_to_payment_flow(monkeypatch):
         # Call GET /api/students/ with parent's token
         students_resp = client.get("/api/students/", headers=auth_header)
         assert students_resp.status_code == 200
-        students = students_resp.json()
+        students_page = students_resp.json()
+        assert students_page["total"] == 1
+        students = students_page["data"]
         assert len(students) == 1
         assert students[0]["student_name"] == "Test Student"
 

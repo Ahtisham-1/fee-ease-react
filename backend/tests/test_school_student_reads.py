@@ -95,7 +95,8 @@ def test_admin_student_reads_stay_inside_their_school():
 
             students_a = client.get("/api/students/", headers=headers_a)
             assert students_a.status_code == 200
-            assert [row["student_name"] for row in students_a.json()] == [
+            assert students_a.json()["total"] == 1
+            assert [row["student_name"] for row in students_a.json()["data"]] == [
                 f"Student A {suffix}"
             ]
 
