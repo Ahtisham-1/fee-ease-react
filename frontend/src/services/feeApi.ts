@@ -1,5 +1,11 @@
 import type { FeeObligation, AssignFeesPayload } from "../types";
-import { expectArray, requestJson } from "./apiClient";
+import {
+  buildQueryString,
+  fetchAllPages,
+  type PaginatedResponse,
+  requestJson,
+  unwrapPaginated,
+} from "./apiClient";
 
 interface BackendFee {
   id: number;
@@ -11,9 +17,15 @@ interface BackendFee {
   fee_status: string;
 }
 
-export async function getFees(): Promise<FeeObligation[]> {
-  const rawFees = await requestJson<BackendFee[]>("/api/fees/");
-  return expectArray<BackendFee>(rawFees, "fees").map((f) => ({
+export interface FeeQueryParams {
+  page?: number;
+  limit?: number;
+  month?: string;
+  fee_status?: "paid" | "pending";
+}
+
+function mapFee(f: BackendFee): FeeObligation {
+  return {
     id: String(f.id),
     studentId: String(f.student_id),
     feeAmount: f.fee_amount,
@@ -21,7 +33,36 @@ export async function getFees(): Promise<FeeObligation[]> {
     academicYear: f.academic_year,
     feeType: f.fee_type as FeeObligation["feeType"],
     feeStatus: f.fee_status as FeeObligation["feeStatus"],
-  }));
+  };
+}
+
+export async function getFeesPage(
+  params?: FeeQueryParams,
+): Promise<PaginatedResponse<FeeObligation>> {
+  const qs = buildQueryString(params ? { ...params } : undefined);
+  const raw = await requestJson<PaginatedResponse<BackendFee> | BackendFee[]>(
+    `/api/fees/${qs}`,
+  );
+  const page = unwrapPaginated<BackendFee>(raw, "fees");
+  return { ...page, data: page.data.map(mapFee) };
+}
+
+export async function getFees(params?: FeeQueryParams): Promise<FeeObligation[]> {
+  if (
+    params &&
+    (params.page !== undefined ||
+      params.limit !== undefined ||
+      params.month ||
+      params.fee_status)
+  ) {
+    const page = await getFeesPage(params);
+    return page.data;
+  }
+  const rows = await fetchAllPages<BackendFee>(
+    (page, limit) => `/api/fees/${buildQueryString({ page, limit })}`,
+    "fees",
+  );
+  return rows.map(mapFee);
 }
 
 export async function assignBulkFees(

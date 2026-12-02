@@ -1,5 +1,11 @@
 import type { Payment, PaymentStatus } from "../types";
-import { expectArray, requestJson } from "./apiClient";
+import {
+  buildQueryString,
+  fetchAllPages,
+  type PaginatedResponse,
+  requestJson,
+  unwrapPaginated,
+} from "./apiClient";
 
 interface BackendPayment {
   id: number;
@@ -18,6 +24,12 @@ export interface NewPaymentData {
   status: string;
 }
 
+export interface PaymentQueryParams {
+  page?: number;
+  limit?: number;
+  status?: string;
+}
+
 function mapPayment(p: BackendPayment): Payment {
   return {
     id: String(p.id),
@@ -28,9 +40,32 @@ function mapPayment(p: BackendPayment): Payment {
   };
 }
 
-export async function getPayments(): Promise<Payment[]> {
-  const rawPayments = await requestJson<BackendPayment[]>("/api/payments/");
-  return expectArray<BackendPayment>(rawPayments, "payments").map(mapPayment);
+export async function getPaymentsPage(
+  params?: PaymentQueryParams,
+): Promise<PaginatedResponse<Payment>> {
+  const qs = buildQueryString(params ? { ...params } : undefined);
+  const raw = await requestJson<
+    PaginatedResponse<BackendPayment> | BackendPayment[]
+  >(`/api/payments/${qs}`);
+  const page = unwrapPaginated<BackendPayment>(raw, "payments");
+  return { ...page, data: page.data.map(mapPayment) };
+}
+
+export async function getPayments(
+  params?: PaymentQueryParams,
+): Promise<Payment[]> {
+  if (
+    params &&
+    (params.page !== undefined || params.limit !== undefined || params.status)
+  ) {
+    const page = await getPaymentsPage(params);
+    return page.data;
+  }
+  const rows = await fetchAllPages<BackendPayment>(
+    (page, limit) => `/api/payments/${buildQueryString({ page, limit })}`,
+    "payments",
+  );
+  return rows.map(mapPayment);
 }
 
 export async function sendPayment(data: NewPaymentData): Promise<Payment> {

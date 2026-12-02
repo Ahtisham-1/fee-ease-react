@@ -110,9 +110,75 @@ export async function requestJson<T>(
   return parsed as T;
 }
 
-export function expectArray<T>(value: unknown, what: string): T[] {
-  if (!Array.isArray(value)) {
-    throw new ApiError(`Unexpected response while loading ${what}.`, 0);
+export interface PaginatedResponse<T> {
+  total: number;
+  page: number;
+  limit: number;
+  data: T[];
+}
+
+export function buildQueryString(
+  params?: Record<string, string | number | undefined>,
+): string {
+  if (!params) return "";
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && String(value).trim() !== "") {
+      query.append(key, String(value));
+    }
   }
-  return value as T[];
+  const encoded = query.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+export function unwrapPaginated<T>(
+  value: unknown,
+  what: string,
+): PaginatedResponse<T> {
+  if (Array.isArray(value)) {
+    return {
+      total: value.length,
+      page: 1,
+      limit: value.length,
+      data: value as T[],
+    };
+  }
+  if (
+    value &&
+    typeof value === "object" &&
+    "data" in value &&
+    Array.isArray((value as PaginatedResponse<T>).data)
+  ) {
+    const pageObj = value as PaginatedResponse<T>;
+    return {
+      total: typeof pageObj.total === "number" ? pageObj.total : pageObj.data.length,
+      page: typeof pageObj.page === "number" ? pageObj.page : 1,
+      limit: typeof pageObj.limit === "number" ? pageObj.limit : pageObj.data.length,
+      data: pageObj.data,
+    };
+  }
+  throw new ApiError(`Unexpected response while loading ${what}.`, 0);
+}
+
+export async function fetchAllPages<T>(
+  buildPath: (page: number, limit: number) => string,
+  what: string,
+): Promise<T[]> {
+  const limit = 100;
+  const firstRaw = await requestJson<PaginatedResponse<T> | T[]>(
+    buildPath(1, limit),
+  );
+  const firstPage = unwrapPaginated<T>(firstRaw, what);
+  const items = [...firstPage.data];
+  let page = 2;
+  while (items.length < firstPage.total && firstPage.data.length > 0) {
+    const nextRaw = await requestJson<PaginatedResponse<T> | T[]>(
+      buildPath(page, limit),
+    );
+    const nextPage = unwrapPaginated<T>(nextRaw, what);
+    if (nextPage.data.length === 0) break;
+    items.push(...nextPage.data);
+    page += 1;
+  }
+  return items;
 }

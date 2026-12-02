@@ -1,5 +1,11 @@
 import type { NewStudentData, UpdateStudentData } from "../types";
-import { expectArray, requestJson } from "./apiClient";
+import {
+  buildQueryString,
+  fetchAllPages,
+  type PaginatedResponse,
+  requestJson,
+  unwrapPaginated,
+} from "./apiClient";
 
 // The real shape coming from FastAPI/PostgreSQL
 interface BackendStudent {
@@ -26,26 +32,36 @@ function mapStudent(s: BackendStudent) {
   };
 }
 
-/**
- * WHAT: Fetches students from FastAPI with optional pagination and search filters.
- * WHY: We need the frontend to send `?page=1&limit=50&search=...` query parameters to the backend.
- * HOW: It converts optional query parameters into a URLSearchParams string and appends them to `/api/students`.
- */
-export async function getStudents(params?: {
+export interface StudentQueryParams {
   page?: number;
   limit?: number;
   search?: string;
-}) {
-  const query = new URLSearchParams();
-  if (params?.page) query.append("page", String(params.page));
-  if (params?.limit) query.append("limit", String(params.limit));
-  if (params?.search) query.append("search", params.search);
+}
 
-  const queryString = query.toString();
-  const url = queryString ? `/api/students/?${queryString}` : "/api/students/";
+export async function getStudentsPage(params?: StudentQueryParams) {
+  const qs = buildQueryString(params ? { ...params } : undefined);
+  const raw = await requestJson<
+    PaginatedResponse<BackendStudent> | BackendStudent[]
+  >(`/api/students/${qs}`);
+  const page = unwrapPaginated<BackendStudent>(raw, "students");
+  return { ...page, data: page.data.map(mapStudent) };
+}
 
-  const rawStudents = await requestJson<BackendStudent[]>(url);
-  return expectArray<BackendStudent>(rawStudents, "students").map(mapStudent);
+/**
+ * WHAT: Fetches students from FastAPI with optional pagination and search filters.
+ * WHY: Supports both explicit paginated queries and full auto-paged list loading.
+ * HOW: Uses getStudentsPage when query params are passed, or fetchAllPages otherwise.
+ */
+export async function getStudents(params?: StudentQueryParams) {
+  if (params && (params.page !== undefined || params.limit !== undefined || params.search)) {
+    const page = await getStudentsPage(params);
+    return page.data;
+  }
+  const rows = await fetchAllPages<BackendStudent>(
+    (page, limit) => `/api/students/${buildQueryString({ page, limit })}`,
+    "students",
+  );
+  return rows.map(mapStudent);
 }
 
 // 2. CREATE a student in PostgreSQL
