@@ -4,11 +4,12 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import jwt
 import pytest
-from sqlmodel import Session, delete
+from sqlmodel import Session, col, delete
 
 from app.database import create_db_and_tables, engine
 from app.main import app
 from app.models.rate_limit import RateLimitEvent
+from app.models.revoked_token import RevokedToken
 from app.models.school import School
 from app.models.user import User
 from app.security import (
@@ -108,6 +109,7 @@ def test_register_and_admin_creation_reject_weak_passwords():
                     session.delete(school)
             session.commit()
 
+
 def test_jwt_validation_requires_access_claims_and_jti():
     create_db_and_tables()
     suffix = uuid4().hex[:8]
@@ -175,6 +177,98 @@ def test_jwt_validation_requires_access_claims_and_jti():
             assert ok_res.status_code == 200
     finally:
         with Session(engine) as session:
+            if admin_id is not None:
+                user = session.get(User, admin_id)
+                if user is not None:
+                    session.delete(user)
+                session.flush()
+            if school_id is not None:
+                school = session.get(School, school_id)
+                if school is not None:
+                    session.delete(school)
+            session.commit()
+
+
+def test_me_and_logout_revoke_token_and_block_deleted_user():
+    create_db_and_tables()
+    suffix = uuid4().hex[:8]
+    school_id: int | None = None
+    admin_id: int | None = None
+    admin_email = f"logout-admin-{suffix}@example.com"
+    revoked_jtis: list[str] = []
+
+    with Session(engine) as session:
+        school = School(name=f"Session Logout School {suffix}")
+        session.add(school)
+        session.commit()
+        session.refresh(school)
+        assert school.id is not None
+        school_id = school.id
+
+        admin = User(
+            email=admin_email,
+            hashed_password=hash_password("StrongPass1"),
+            role="admin",
+            school_id=school_id,
+        )
+        session.add(admin)
+        session.commit()
+        session.refresh(admin)
+        assert admin.id is not None
+        admin_id = admin.id
+
+    try:
+        with TestClient(app) as client:
+            login1 = client.post(
+                "/api/auth/login",
+                data={"username": admin_email, "password": "StrongPass1"},
+            )
+            assert login1.status_code == 200
+            token1 = login1.json()["access_token"]
+            jti1 = decode_access_token(token1)["jti"]
+            revoked_jtis.append(jti1)
+            headers1 = {"Authorization": f"Bearer {token1}"}
+
+            me_res = client.get("/api/auth/me", headers=headers1)
+            assert me_res.status_code == 200
+            me_body = me_res.json()
+            assert me_body["id"] == admin_id
+            assert me_body["email"] == admin_email
+            assert me_body["role"] == "admin"
+            assert me_body["school_id"] == school_id
+            assert "hashed_password" not in me_body
+
+            logout_res = client.post("/api/auth/logout", headers=headers1)
+            assert logout_res.status_code == 200
+
+            assert client.get("/api/auth/me", headers=headers1).status_code == 401
+            assert client.get("/api/students/", headers=headers1).status_code == 401
+            assert client.post("/api/auth/logout", headers=headers1).status_code == 401
+
+            login2 = client.post(
+                "/api/auth/login",
+                data={"username": admin_email, "password": "StrongPass1"},
+            )
+            assert login2.status_code == 200
+            token2 = login2.json()["access_token"]
+            assert decode_access_token(token2)["jti"] != jti1
+            headers2 = {"Authorization": f"Bearer {token2}"}
+            assert client.get("/api/auth/me", headers=headers2).status_code == 200
+
+            with Session(engine) as session:
+                saved_admin = session.get(User, admin_id)
+                if saved_admin is not None:
+                    session.delete(saved_admin)
+                    session.commit()
+                admin_id = None
+
+            assert client.get("/api/auth/me", headers=headers2).status_code == 401
+    finally:
+        with Session(engine) as session:
+            if revoked_jtis:
+                session.exec(
+                    delete(RevokedToken).where(col(RevokedToken.jti).in_(revoked_jtis))
+                )
             if admin_id is not None:
                 user = session.get(User, admin_id)
                 if user is not None:

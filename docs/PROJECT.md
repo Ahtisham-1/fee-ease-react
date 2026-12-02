@@ -6,8 +6,8 @@ FeeEase is a school fee-management platform for schools in Kashmir. It enables a
 
 ## Current Project Status
 
-- **Current features:** Feature 12 (School Isolation), Feature 13 (Controlled Admin Onboarding), and Feature 14 (OTP Security Hardening) are complete for the current development scope.
-- **Verification:** The backend suite has 35 tests and the latest full run passed all 35 (covering school isolation, controlled admin onboarding, PostgreSQL-backed rate limiting, email OTP verification/concurrency, and phone OTP linking/concurrency).
+- **Current features:** Feature 9 (Pagination & Search), Feature 12 (School Isolation), Feature 13 (Controlled Admin Onboarding), Feature 14 (OTP Security Hardening), Feature 15 (Session Hardening), and Feature 11 polish (active school enforcement, DB readiness check, positive fee validation, expired OTP cleanup) are complete for the current development scope.
+- **Verification:** The backend suite has 45 tests and the latest full run passed all 45 (covering school isolation, active-school checks, controlled admin onboarding, PostgreSQL rate limiting, email/phone OTP security & cleanup, pagination/search/filters, health readiness, password policy, strict JWT claims, `/api/auth/me`, and token revocation on logout). Frontend `npm run build` (`tsc -b && vite build`) passes cleanly (`eslint` requires repairing a missing pre-existing module in `node_modules/@typescript-eslint/eslint-plugin`).
 - **SMS delivery:** The console provider is intentional during development. A real SMS provider is deferred.
 - **Feature numbering:** Features 11–14 follow the numbered Feature notes in Obsidian. Under `6-Month-Roadmap.md`, new FeeEase school CRUD features (Features 15–20) are paused after this hardening phase.
 - **Local database:** Docker Compose exposes PostgreSQL on host port `5433` because another PostgreSQL service uses `5432`. The local backend `.env` points to Neon and should not be committed.
@@ -68,6 +68,8 @@ FEE-EASE-PROJECT/
 │   │   │   ├── email_otp.py           # Email OTP table
 │   │   │   ├── phone_otp.py           # Phone OTP table for parent linking
 │   │   │   ├── rate_limit.py          # Persistent IP rate-limit events table
+│   │   │   ├── pagination.py          # Generic PaginatedResponse schema and query helper
+│   │   │   ├── revoked_token.py       # Revoked JWT ID blacklist table for logout
 │   │   │   └── pending_registration.py # Registration awaiting email verification
 │   │   └── routes/                    # HTTP API endpoint handlers
 │   │       ├── __init__.py            # Router package
@@ -80,7 +82,7 @@ FEE-EASE-PROJECT/
 │   │   ├── README                    # Migration folder notes
 │   │   ├── env.py                    # Loads application models and database settings
 │   │   ├── script.py.mako            # Template for new migration files
-│   │   └── versions/                 # Eight database schema migrations
+│   │   └── versions/                 # Nine database schema migrations
 │   │       ├── 063c15ecffda_record_current_database_schema.py
 │   │       ├── 327151d03f78_add_created_at_to_phone_otp.py
 │   │       ├── 5596ae7a6d80_replace_readable_email_otp_with_hash.py
@@ -88,20 +90,24 @@ FEE-EASE-PROJECT/
 │   │       ├── f52c88c4fade_make_phone_otp_timestamps_timezone_aware.py
 │   │       ├── 30fd4a0aee93_add_school_active_status_and_creation_.py
 │   │       ├── 77119301ba2c_add_school_ids_to_fees_payments.py
-│   │       └── b2a0670f8e61_add_rate_limit_event_table.py
+│   │       ├── b2a0670f8e61_add_rate_limit_event_table.py
+│   │       └── d5d010446110_add_revoked_token_table.py
 │   ├── scripts/                       # Setup and maintenance commands
-│   │   ├── cleanup_expired_otps.py    # Deletes expired OTP records
+│   │   ├── cleanup_expired_otps.py    # Deletes expired OTP and pending registration records
 │   │   └── create_admin.py            # Creates the initial school and admin account
 │   └── tests/                         # Automated backend tests
 │       ├── test_admin_onboarding.py   # Controlled admin onboarding privilege tests
 │       ├── test_email_otp.py          # Email OTP expiry, lockout, and concurrency tests
+│       ├── test_health_and_validation.py # DB health readiness, positive fee validation, OTP cleanup
 │       ├── test_otp_lifecycle.py      # OTP lifecycle tests
+│       ├── test_pagination_search.py  # Pagination, search, and filter scope tests
 │       ├── test_phone_otp_concurrency.py # Phone OTP linking and concurrent reuse tests
 │       ├── test_rate_limiter.py       # PostgreSQL IP rate-limiter tests
-│       ├── test_school_identity.py    # School status and timestamp tests
+│       ├── test_school_identity.py    # School status, active enforcement, and timestamp tests
 │       ├── test_school_ownership.py   # Required school IDs and safe write schemas
 │       ├── test_school_scoped_lists.py # Cross-school read/write denial and unchanged-record checks
-│       └── test_school_student_reads.py # Admin student and fee read isolation
+│       ├── test_school_student_reads.py # Admin student and fee read isolation
+│       └── test_session_hardening.py  # Password policy, strict JWT claims, /me, and logout revocation
 └── frontend/
     ├── index.html                     # Browser HTML entry page
     ├── package.json                   # Frontend scripts and dependencies
@@ -211,10 +217,10 @@ The school identity and ownership model tests do not connect to a database. Run 
 1. User visits `/login` page
 2. User enters email/password and clicks "Login"
 3. Frontend calls `POST /api/auth/login` with OAuth2 form
-4. Backend verifies email/password against `User` table
-5. On success, backend returns JWT token with `{sub: email, role: "admin"|"parent"}`
-6. Frontend stores token in localStorage (`fee_ease_auth_token`)
-7. User is redirected to their portal based on role
+4. Backend verifies email/password against `User` table and confirms active school status
+5. On success, backend returns JWT token with `{sub, role, user_id, jti, iat, exp, token_type: "access"}`
+6. Frontend stores token in localStorage (`fee_ease_auth_token`) and validates active session via `GET /api/auth/me`
+7. Logout calls `POST /api/auth/logout` to revoke the JWT `jti` on the server and clears localStorage
 
 ### Registration Flow
 
@@ -275,6 +281,7 @@ The school identity and ownership model tests do not connect to a database. Run 
 | **PendingRegistration** | id (int) | - | email, hashed_password, role, created_at, expires_at |
 | **PhoneOTP** | id (int) | user_id → User.id | user_id, phone, otp_hash, expires_at, is_used, attempts |
 | **RateLimitEvent** | id (int) | - | ip_address, created_at (timezone-aware UTC) |
+| **RevokedToken** | id (int) | - | jti (unique), expires_at, revoked_at (timezone-aware UTC) |
 
 ### Feature 12.1 — School Ownership Boundary
 
@@ -306,6 +313,8 @@ School
 |--------|------|------|---------|
 | POST | /register | None | Start registration, send email OTP |
 | POST | /login | None | Login, return JWT token |
+| GET | /me | Required | Return current authenticated user profile |
+| POST | /logout | Required | Revoke current JWT `jti` on the server |
 | POST | /verify_otp | None | Verify email OTP, finalize registration |
 | POST | /phone/send-otp | Required | Send SMS OTP for parent linking |
 | POST | /phone/verify-otp | Required | Verify phone OTP, link parent account |
@@ -315,7 +324,7 @@ School
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| GET | / | Authenticated | List students (scoped by role: admin sees all, parent sees own children) |
+| GET | / | Authenticated | List students (`PaginatedResponse`, `page`, `limit`, `search`; scoped by role) |
 | GET | /{student_id} | Authenticated | Get single student (scoped by ownership) |
 | POST | / | Admin only | Create new student |
 | PATCH | /{student_id} | Admin only | Update student |
@@ -327,7 +336,7 @@ School
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | POST | / | Admin only | Create parent |
-| GET | / | Admin only | List all parents (paginated, searchable) |
+| GET | / | Admin only | List all parents (`PaginatedResponse`, `page`, `limit`, `search`) |
 | GET | /{parent_id} | Admin only | Get single parent |
 | PATCH | /{parent_id} | Admin only | Update parent |
 | DELETE | /{parent_id} | Admin only | Delete parent |
@@ -338,7 +347,7 @@ School
 |--------|------|------|---------|
 | POST | / | Admin only | Create single fee obligation |
 | POST | /assign | Admin only | Batch assign fees to class |
-| GET | / | Authenticated | List fees (scoped by role: admin sees all, parent sees own children's fees) |
+| GET | / | Authenticated | List fees (`PaginatedResponse`, `page`, `limit`, `month`, `fee_status`; scoped by role) |
 | GET | /{fees_id} | Authenticated | Get single fee (scoped by ownership) |
 | PATCH | /{fees_id} | Admin only | Update fee |
 | DELETE | /{fees_id} | Admin only | Delete fee |
@@ -348,14 +357,14 @@ School
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | POST | / | Authenticated | Record payment |
-| GET | / | Authenticated | List payments (scoped by role: admin sees all, parent sees own children's payments) |
+| GET | / | Authenticated | List payments (`PaginatedResponse`, `page`, `limit`, `status`; scoped by role) |
 | GET | /student/{student_id} | Authenticated | Get student's payments (scoped by ownership) |
 
 ### Health Check
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | /health | Service health with timestamp |
+| GET | /health | Service and DB (`SELECT 1`) readiness check (503 on failure) |
 | GET | / | Root endpoint (clean start test) |
 
 ## Key Decisions
@@ -376,7 +385,7 @@ School
 
 ## Known Gaps
 
-1. **Incomplete test coverage**: Focused phone OTP lifecycle tests exist; the rest of the backend still needs broader regression coverage before production launch.
+1. **Frontend E2E tests missing**: Backend pytest coverage now covers 45 integration tests, while browser end-to-end tests are still not added and `eslint` in `frontend/node_modules` needs reinstalling (`@typescript-eslint/eslint-plugin` missing rule module).
 
 2. **Mock data in frontend**: `mockData.ts` shows empty arrays (`initialParents`, `initialStudents`, etc.) but type definitions expect these to be populated from backend API calls.
 

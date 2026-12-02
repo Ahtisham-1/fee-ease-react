@@ -14,6 +14,7 @@ from app.models.payment import Payment
 from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP
 from app.models.rate_limit import RateLimitEvent
+from app.models.revoked_token import RevokedToken
 
 # Import models we need for setup and verification
 from app.models.school import School
@@ -44,6 +45,7 @@ def test_full_parent_registration_to_payment_flow(monkeypatch):
                 OTP,
                 PendingRegistration,
                 RateLimitEvent,
+                RevokedToken,
                 ParentBlueprint,
                 School,
             ]:
