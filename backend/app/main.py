@@ -1,17 +1,26 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
-from app.database import create_db_and_tables
+from app.database import SessionDep, create_db_and_tables
 from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP
 from app.models.rate_limit import RateLimitEvent
 from app.models.school import School
 from app.routes import auth, fees, parents, payments, students
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    create_db_and_tables()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 
 @app.exception_handler(Exception)
@@ -45,19 +54,26 @@ def read_root():
 
 
 @app.get("/health")
-def health_check():
-    health_data: dict[str, str] = {
+def health_check(session: SessionDep):
+    checked_at = datetime.now(timezone.utc).isoformat()
+    try:
+        session.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "error",
+                "database": "unavailable",
+                "service": "FeeEase API",
+                "checked_at": checked_at,
+            },
+        )
+    return {
         "status": "ok",
+        "database": "ok",
         "service": "FeeEase API",
+        "checked_at": checked_at,
     }
-    health_data["checked_at"] = datetime.now(timezone.utc).isoformat()
-    return health_data
-
-
-# Create Database Tables on Startup
-@app.on_event("startup")
-def on_startup():
-    create_db_and_tables()
 
 
 app.include_router(parents.router)
