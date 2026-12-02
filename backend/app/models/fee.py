@@ -21,7 +21,7 @@ class FeeObligation(SQLModel, table=True):
 # Client fields for creating a fee; the server gets school_id from the student.
 class FeeCreate(SQLModel):
     student_id: int
-    fee_amount: int
+    fee_amount: int = Field(gt=0)
     month: str
     academic_year: int
     fee_type: str
@@ -29,7 +29,7 @@ class FeeCreate(SQLModel):
 
 
 class FeeUpdate(SQLModel):
-    fee_amount: int | None = None
+    fee_amount: int | None = Field(default=None, gt=0)
     month: str | None = None
     academic_year: int | None = None
     fee_type: Literal["tuition", "tuition+transport"] | None = None
@@ -40,5 +40,5 @@ class FeeUpdate(SQLModel):
 class AssignFeesPayload(SQLModel):
     target_class: str
     target_month: str
-    assign_fees: int
+    assign_fees: int = Field(gt=0)
     academic_year: int

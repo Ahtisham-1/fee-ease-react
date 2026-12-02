@@ -7,37 +7,41 @@ from app.models.phone_otp import PhoneOTP
 from sqlmodel import Session, SQLModel, delete
 
 
-def main() -> None:
-    now = datetime.now(timezone.utc)
+def cleanup_expired_records(
+    session: Session, now: datetime | None = None
+) -> dict[str, int]:
+    """Delete expired OTP and pending registration records."""
+    cutoff = now or datetime.now(timezone.utc)
 
     # Get actual SQLAlchemy Table objects (Pylance understands these)
     phone_otp_table = SQLModel.metadata.tables["phoneotp"]
     otp_table = SQLModel.metadata.tables["otp"]
     pending_table = SQLModel.metadata.tables["pendingregistration"]
 
+    phone_otp_result = session.exec(
+        delete(PhoneOTP).where(phone_otp_table.c.expires_at < cutoff)
+    )
+    email_otp_result = session.exec(
+        delete(OTP).where(otp_table.c.expires_at < cutoff)
+    )
+    pending_result = session.exec(
+        delete(PendingRegistration).where(pending_table.c.expires_at < cutoff)
+    )
+    session.commit()
+
+    return {
+        "phone_otp": int(phone_otp_result.rowcount or 0),
+        "email_otp": int(email_otp_result.rowcount or 0),
+        "pending_registration": int(pending_result.rowcount or 0),
+    }
+
+
+def main() -> None:
     with Session(engine) as session:
-        phone_otp_stmt = delete(PhoneOTP).where(
-            phone_otp_table.c.expires_at < now,
-            phone_otp_table.c.is_used.is_(True),
-        )
-        phone_otp_result = session.exec(phone_otp_stmt)
-
-        email_otp_stmt = delete(OTP).where(
-            otp_table.c.expires_at < now,
-            otp_table.c.is_used.is_(True),
-        )
-        email_otp_result = session.exec(email_otp_stmt)
-
-        pending_stmt = delete(PendingRegistration).where(
-            pending_table.c.expires_at < now
-        )
-        pending_result = session.exec(pending_stmt)
-
-        session.commit()
-
-        print(f"Deleted {phone_otp_result.rowcount} PhoneOTP records")
-        print(f"Deleted {email_otp_result.rowcount} OTP records")
-        print(f"Deleted {pending_result.rowcount} PendingRegistration records")
+        counts = cleanup_expired_records(session)
+        print(f"Deleted {counts['phone_otp']} PhoneOTP records")
+        print(f"Deleted {counts['email_otp']} OTP records")
+        print(f"Deleted {counts['pending_registration']} PendingRegistration records")
 
 
 if __name__ == "__main__":
