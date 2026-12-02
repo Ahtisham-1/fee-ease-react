@@ -5,6 +5,7 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
+from uuid import uuid4
 
 import bcrypt
 import jwt
@@ -52,11 +53,50 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 
 def create_access_token(data: dict) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=60)
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(minutes=60)
     to_encode = data.copy()
-    to_encode.update({"exp": expire})
+    to_encode.setdefault("jti", str(uuid4()))
+    to_encode.update(
+        {
+            "iat": now,
+            "exp": expire,
+            "token_type": "access",
+        }
+    )
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
+
+
+def decode_access_token(token: str) -> dict:
+    """Decode and strictly validate required JWT access-token claims."""
+    credentials_exception = HTTPException(
+        status_code=401,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(
+            token,
+            SECRET_KEY,
+            algorithms=[ALGORITHM],
+            options={"require": ["exp", "sub", "jti", "token_type"]},
+        )
+    except jwt.InvalidTokenError as exc:
+        raise credentials_exception from exc
+
+    email = payload.get("sub")
+    jti = payload.get("jti")
+    token_type = payload.get("token_type")
+    if (
+        not isinstance(email, str)
+        or not email
+        or not isinstance(jti, str)
+        or not jti
+        or token_type != "access"
+    ):
+        raise credentials_exception
+    return payload
 
 
 def get_current_user(
@@ -67,13 +107,8 @@ def get_current_user(
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        email: str | None = payload.get("sub")
-        if email is None:
-            raise credentials_exception
-    except jwt.InvalidTokenError:
-        raise credentials_exception
+    payload = decode_access_token(token)
+    email = payload["sub"]
     user = session.exec(select(User).where(User.email == email)).first()
     if user is None:
         raise credentials_exception

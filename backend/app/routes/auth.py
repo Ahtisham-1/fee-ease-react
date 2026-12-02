@@ -145,7 +145,9 @@ def login_user(
         )
     ensure_school_is_active(user, session)
 
-    access_token = create_access_token(data={"sub": user.email, "role": user.role})
+    access_token = create_access_token(
+        data={"sub": user.email, "role": user.role, "user_id": user.id}
+    )
     return {"access_token": access_token, "token_type": "bearer"}
 
 
