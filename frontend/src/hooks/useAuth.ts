@@ -1,6 +1,15 @@
-import { useState } from "react";
-import { getToken, setAuthToken, clearAuthToken } from "../services/apiClient";
-import { loginApi } from "../services/authApi";
+import { useEffect, useState } from "react";
+import {
+  ApiError,
+  getToken,
+  setAuthToken,
+  clearAuthToken,
+} from "../services/apiClient";
+import {
+  getCurrentUserApi,
+  loginApi,
+  logoutApi,
+} from "../services/authApi";
 
 
 function getRoleFromToken(token: string | null): string {
@@ -22,18 +31,45 @@ export function useAuth() {
     getRoleFromToken(getToken()),
   );
 
+  useEffect(() => {
+    const token = getToken();
+    if (!token) return;
+    let cancelled = false;
+    getCurrentUserApi()
+      .then((me) => {
+        if (!cancelled) {
+          setUserRole(me.role);
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.status === 401) {
+          clearAuthToken();
+          setIsLoggedIn(false);
+          setUserRole("parent");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const login = async (email: string, password: string) => {
     const response = await loginApi(email, password);
     setAuthToken(response.access_token);
     setIsLoggedIn(true);
- 
+
     setUserRole(getRoleFromToken(response.access_token));
   };
 
   const logout = () => {
+    const token = getToken();
     clearAuthToken();
     setIsLoggedIn(false);
     setUserRole("parent");
+    if (token) {
+      void logoutApi(token).catch(() => {});
+    }
   };
 
   return {

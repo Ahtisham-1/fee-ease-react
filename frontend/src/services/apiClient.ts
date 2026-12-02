@@ -74,7 +74,7 @@ export async function requestJson<T>(
   }
 
   const token = getToken();
-  if (token) {
+  if (token && !mergedHeaders.has("Authorization")) {
     mergedHeaders.set("Authorization", `Bearer ${token}`);
   }
 

@@ -100,6 +100,28 @@ export async function verifyOtpApi(
   return response.json();
 }
 
+export interface CurrentUserResponse {
+  id: number;
+  email: string;
+  role: string;
+  parent_id: number | null;
+  school_id: number | null;
+}
+
+export async function getCurrentUserApi(): Promise<CurrentUserResponse> {
+  return requestJson<CurrentUserResponse>("/api/auth/me");
+}
+
+export async function logoutApi(tokenOverride?: string | null): Promise<void> {
+  await requestJson<{ message: string }>("/api/auth/logout", {
+    method: "POST",
+    keepalive: true,
+    headers: tokenOverride
+      ? { Authorization: `Bearer ${tokenOverride}` }
+      : undefined,
+  });
+}
+
 export async function sendPhoneOtpApi(
   phone: string,
 ): Promise<{ message: string }> {

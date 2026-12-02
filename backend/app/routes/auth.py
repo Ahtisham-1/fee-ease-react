@@ -19,13 +19,16 @@ from app.rate_limiter import get_client_ip, is_rate_limited
 from app.security import (
     CurrentUser,
     create_access_token,
+    decode_access_token,
     ensure_school_is_active,
     generate_otp,
     hash_password,
     normalize_email,
     normalize_phone,
+    oauth2_scheme,
     protect_otp,
     require_admin,
+    revoke_token,
     validate_password_strength,
     verify_password,
 )
@@ -149,6 +152,23 @@ def login_user(
         data={"sub": user.email, "role": user.role, "user_id": user.id}
     )
     return {"access_token": access_token, "token_type": "bearer"}
+
+
+@router.get("/me", response_model=UserResponse)
+def read_current_user(current_user: CurrentUser):
+    return current_user
+
+
+@router.post("/logout")
+def logout_user(
+    current_user: CurrentUser,
+    token: Annotated[str, Depends(oauth2_scheme)],
+    session: SessionDep,
+):
+    payload = decode_access_token(token)
+    expires_at = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
+    revoke_token(payload["jti"], expires_at, session)
+    return {"message": "Logged out successfully"}
 
 
 @router.post("/verify_otp")

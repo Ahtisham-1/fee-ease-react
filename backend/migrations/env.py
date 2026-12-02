@@ -27,6 +27,7 @@ from app.models.payment import Payment
 from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP
 from app.models.rate_limit import RateLimitEvent
+from app.models.revoked_token import RevokedToken
 from app.models.school import School
 from app.models.student import StudentBlueprint
 from app.models.user import User

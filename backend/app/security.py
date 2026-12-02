@@ -12,9 +12,10 @@ import jwt
 from dotenv import load_dotenv
 from fastapi import Depends, HTTPException
 from fastapi.security import OAuth2PasswordBearer
-from sqlmodel import Session, select
+from sqlmodel import Session, col, delete, select
 
 from app.database import SessionDep
+from app.models.revoked_token import RevokedToken
 from app.models.school import School
 from app.models.user import User
 
@@ -99,6 +100,20 @@ def decode_access_token(token: str) -> dict:
     return payload
 
 
+def revoke_token(jti: str, expires_at: datetime, session: Session) -> None:
+    """Persist a revoked JWT ID and purge expired revocation entries."""
+    now = datetime.now(timezone.utc)
+    session.exec(
+        delete(RevokedToken).where(col(RevokedToken.expires_at) <= now)
+    )
+    existing = session.exec(
+        select(RevokedToken).where(RevokedToken.jti == jti)
+    ).first()
+    if existing is None:
+        session.add(RevokedToken(jti=jti, expires_at=expires_at))
+    session.commit()
+
+
 def get_current_user(
     token: Annotated[str, Depends(oauth2_scheme)], session: SessionDep
 ) -> User:
@@ -108,6 +123,12 @@ def get_current_user(
         headers={"WWW-Authenticate": "Bearer"},
     )
     payload = decode_access_token(token)
+    jti = payload["jti"]
+    revoked = session.exec(
+        select(RevokedToken).where(RevokedToken.jti == jti)
+    ).first()
+    if revoked is not None:
+        raise credentials_exception
     email = payload["sub"]
     user = session.exec(select(User).where(User.email == email)).first()
     if user is None:
