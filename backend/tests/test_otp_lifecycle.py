@@ -214,7 +214,9 @@ def test_full_parent_registration_to_payment_flow(monkeypatch):
         # Call GET /api/fees/ with parent's token
         fees_resp = client.get("/api/fees/", headers=auth_header)
         assert fees_resp.status_code == 200
-        fees = fees_resp.json()
+        fees_page = fees_resp.json()
+        assert fees_page["total"] == 1
+        fees = fees_page["data"]
         assert len(fees) == 1
         assert fees[0]["fee_amount"] == 1000
         assert fees[0]["school_id"] == school_id

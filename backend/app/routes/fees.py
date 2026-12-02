@@ -1,10 +1,11 @@
-from typing import Annotated
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlmodel import select
+from sqlmodel import col, select
 
 from app.database import SessionDep
 from app.models.fee import AssignFeesPayload, FeeCreate, FeeObligation, FeeUpdate
+from app.models.pagination import PaginatedResponse, paginate_query
 from app.models.student import StudentBlueprint
 from app.security import CurrentUser, get_current_user, require_admin
 
@@ -28,27 +29,25 @@ def create_fees(payload: FeeCreate, session: SessionDep, current_user: CurrentUs
     return fee
 
 
-@router.get("/", response_model=list[FeeObligation])
+@router.get("/", response_model=PaginatedResponse[FeeObligation])
 def read_all_fees(
     session: SessionDep,
     current_user: CurrentUser,
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=50, ge=1, le=100),
+    month: str | None = Query(default=None),
+    fee_status: Literal["paid", "pending"] | None = Query(default=None),
 ):
     if current_user.role == "admin":
-        offset = (page - 1) * limit
-        statement = (
-            select(FeeObligation)
-            .where(FeeObligation.school_id == current_user.school_id)
-            .offset(offset)
-            .limit(limit)
+        if current_user.school_id is None:
+            return PaginatedResponse(total=0, page=page, limit=limit, data=[])
+        statement = select(FeeObligation).where(
+            FeeObligation.school_id == current_user.school_id
         )
-        feeobligation = session.exec(statement).all()
-        return feeobligation
     elif current_user.role == "parent":
         if not current_user.parent_id or current_user.school_id is None:
-            return []
-        student_fees = session.exec(
+            return PaginatedResponse(total=0, page=page, limit=limit, data=[])
+        statement = (
             select(FeeObligation)
             .join(StudentBlueprint)
             .where(
@@ -56,9 +55,16 @@ def read_all_fees(
                 StudentBlueprint.school_id == current_user.school_id,
                 StudentBlueprint.parent_id == current_user.parent_id,
             )
-        ).all()
-        return student_fees
-    return []
+        )
+    else:
+        return PaginatedResponse(total=0, page=page, limit=limit, data=[])
+
+    if month and month.strip():
+        statement = statement.where(col(FeeObligation.month).ilike(month.strip()))
+    if fee_status is not None:
+        statement = statement.where(FeeObligation.fee_status == fee_status)
+    statement = statement.order_by(col(FeeObligation.id))
+    return paginate_query(session, statement, page, limit)
 
 
 @router.get("/{fees_id}", response_model=FeeObligation)

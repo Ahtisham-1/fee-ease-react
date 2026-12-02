@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlmodel import select
+from sqlmodel import col, select
 
 from app.database import SessionDep
 from app.models.fee import FeeObligation
+from app.models.pagination import PaginatedResponse, paginate_query
 from app.models.payment import Payment, PaymentCreate
 from app.models.student import StudentBlueprint
 from app.security import CurrentUser, get_current_user
@@ -69,27 +70,22 @@ def assign_payments(
         raise HTTPException(500, detail="Failed to pay fees due to database errors")
 
 
-@router.get("/", response_model=list[Payment])
+@router.get("/", response_model=PaginatedResponse[Payment])
 def read_all_payments(
     session: SessionDep,
     current_user: CurrentUser,
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=50, ge=1, le=100),
+    status: str | None = Query(default=None),
 ):
     if current_user.role == "admin":
-        offset = (page - 1) * limit
-        statement = (
-            select(Payment)
-            .where(Payment.school_id == current_user.school_id)
-            .offset(offset)
-            .limit(limit)
-        )
-        payment = session.exec(statement).all()
-        return payment
+        if current_user.school_id is None:
+            return PaginatedResponse(total=0, page=page, limit=limit, data=[])
+        statement = select(Payment).where(Payment.school_id == current_user.school_id)
     elif current_user.role == "parent":
         if not current_user.parent_id or current_user.school_id is None:
-            return []
-        current_user_payments = session.exec(
+            return PaginatedResponse(total=0, page=page, limit=limit, data=[])
+        statement = (
             select(Payment)
             .join(StudentBlueprint)
             .where(
@@ -97,9 +93,14 @@ def read_all_payments(
                 StudentBlueprint.school_id == current_user.school_id,
                 StudentBlueprint.parent_id == current_user.parent_id,
             )
-        ).all()
-        return current_user_payments
-    return []
+        )
+    else:
+        return PaginatedResponse(total=0, page=page, limit=limit, data=[])
+
+    if status and status.strip():
+        statement = statement.where(col(Payment.status).ilike(status.strip()))
+    statement = statement.order_by(col(Payment.id))
+    return paginate_query(session, statement, page, limit)
 
 
 @router.get("/student/{student_id}", response_model=list[Payment])
