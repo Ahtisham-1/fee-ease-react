@@ -14,7 +14,10 @@ from app.models.parent import ParentBlueprint
 from app.models.payment import Payment
 from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP
+from app.models.rate_limit import RateLimitEvent
+from app.models.revoked_token import RevokedToken
 from app.models.school import School
+from app.rate_limiter import WINDOW_SECONDS
 from app.models.student import StudentBlueprint, StudentCreate, StudentUpdate
 from app.models.user import User
 from app.security import create_access_token, hash_password
@@ -235,6 +238,22 @@ def test_cleanup_expired_otps_deletes_used_and_unused_expired_records():
             hashed_password=hash_password("password123"),
             expires_at=active_at,
         )
+        expired_revoked = RevokedToken(
+            jti=f"expired-jti-{uuid4().hex[:8]}",
+            expires_at=expired_at,
+        )
+        active_revoked = RevokedToken(
+            jti=f"active-jti-{uuid4().hex[:8]}",
+            expires_at=active_at,
+        )
+        expired_rate_limit = RateLimitEvent(
+            ip_address="198.51.100.1",
+            created_at=now - timedelta(seconds=WINDOW_SECONDS + 5),
+        )
+        active_rate_limit = RateLimitEvent(
+            ip_address="198.51.100.2",
+            created_at=now - timedelta(seconds=30),
+        )
 
         session.add_all(
             [
@@ -246,6 +265,10 @@ def test_cleanup_expired_otps_deletes_used_and_unused_expired_records():
                 active_phone,
                 expired_pending,
                 active_pending,
+                expired_revoked,
+                active_revoked,
+                expired_rate_limit,
+                active_rate_limit,
             ]
         )
         session.commit()
@@ -258,6 +281,10 @@ def test_cleanup_expired_otps_deletes_used_and_unused_expired_records():
             active_phone,
             expired_pending,
             active_pending,
+            expired_revoked,
+            active_revoked,
+            expired_rate_limit,
+            active_rate_limit,
         ):
             session.refresh(row)
 
@@ -269,6 +296,10 @@ def test_cleanup_expired_otps_deletes_used_and_unused_expired_records():
         active_phone_id = active_phone.id
         expired_pending_id = expired_pending.id
         active_pending_id = active_pending.id
+        expired_revoked_id = expired_revoked.id
+        active_revoked_id = active_revoked.id
+        expired_rate_limit_id = expired_rate_limit.id
+        active_rate_limit_id = active_rate_limit.id
         test_user_id = user.id
 
         try:
@@ -277,6 +308,8 @@ def test_cleanup_expired_otps_deletes_used_and_unused_expired_records():
             assert counts["email_otp"] >= 2
             assert counts["phone_otp"] >= 2
             assert counts["pending_registration"] >= 1
+            assert counts["revoked_token"] >= 1
+            assert counts["rate_limit"] >= 1
 
             assert session.get(OTP, expired_used_email_id) is None
             assert session.get(OTP, expired_unused_email_id) is None
@@ -288,11 +321,19 @@ def test_cleanup_expired_otps_deletes_used_and_unused_expired_records():
 
             assert session.get(PendingRegistration, expired_pending_id) is None
             assert session.get(PendingRegistration, active_pending_id) is not None
+
+            assert session.get(RevokedToken, expired_revoked_id) is None
+            assert session.get(RevokedToken, active_revoked_id) is not None
+
+            assert session.get(RateLimitEvent, expired_rate_limit_id) is None
+            assert session.get(RateLimitEvent, active_rate_limit_id) is not None
         finally:
             for model, row_id in (
                 (OTP, active_email_id),
                 (PhoneOTP, active_phone_id),
                 (PendingRegistration, active_pending_id),
+                (RevokedToken, active_revoked_id),
+                (RateLimitEvent, active_rate_limit_id),
             ):
                 existing = session.get(model, row_id)
                 if existing is not None:
