@@ -16,7 +16,10 @@ router = APIRouter(
 def create_parent(
     payload: ParentCreate, session: SessionDep, current_user: CurrentUser
 ):
-    phone = normalize_phone(payload.phone)
+    try:
+        phone = normalize_phone(payload.phone)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if current_user.school_id is None:
         raise HTTPException(status_code=403, detail="Admin is not assigned to a school")
     existing_parent = session.exec(
@@ -92,8 +95,26 @@ def update_parent(
 ):
     parent_db = session.get(ParentBlueprint, parent_id)
     if not parent_db or parent_db.school_id != current_user.school_id:
-        raise HTTPException(status_code=404, detail="Parnet not found")
-    parent_data = parent.model_dump(exclude_unset=True)
+        raise HTTPException(status_code=404, detail="Parent not found")
+    parent_data = parent.model_dump(exclude_unset=True, exclude_none=True)
+    if parent_data.get("phone") is not None:
+        try:
+            normalized_phone = normalize_phone(parent_data["phone"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        duplicate = session.exec(
+            select(ParentBlueprint).where(
+                ParentBlueprint.phone == normalized_phone,
+                ParentBlueprint.school_id == current_user.school_id,
+                ParentBlueprint.id != parent_id,
+            )
+        ).first()
+        if duplicate is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Another parent with this phone already exists",
+            )
+        parent_data["phone"] = normalized_phone
     parent_db.sqlmodel_update(parent_data)
     session.add(parent_db)
     session.commit()

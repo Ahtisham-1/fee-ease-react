@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -9,6 +10,7 @@ from app.database import create_db_and_tables, engine, get_session
 from app.main import app
 from app.models.email_otp import OTP
 from app.models.fee import AssignFeesPayload, FeeCreate, FeeUpdate
+from app.models.parent import ParentBlueprint
 from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP
 from app.models.school import School
@@ -296,4 +298,87 @@ def test_cleanup_expired_otps_deletes_used_and_unused_expired_records():
             existing_user = session.get(User, test_user_id)
             if existing_user is not None:
                 session.delete(existing_user)
+            session.commit()
+
+
+def test_parent_update_normalizes_phone_and_blocks_duplicates():
+    create_db_and_tables()
+    suffix = uuid4().hex[:6]
+    tail = f"{int(suffix, 16) % 1_000_000:06d}"
+    phone_a = f"+9191{tail}11"
+    phone_b_raw = f"092{tail}22"
+    phone_b_norm = f"+9192{tail}22"
+
+    school_id: int | None = None
+    admin_id: int | None = None
+    parent_ids: list[int] = []
+
+    with Session(engine) as session:
+        school = School(name=f"Parent Validation School {suffix}")
+        session.add(school)
+        session.commit()
+        session.refresh(school)
+        assert school.id is not None
+        school_id = school.id
+
+        admin = User(
+            email=f"parent-val-admin-{suffix}@example.com",
+            hashed_password=hash_password("StrongPass1"),
+            role="admin",
+            school_id=school_id,
+        )
+        p1 = ParentBlueprint(name="Parent One", phone=phone_a, school_id=school_id)
+        p2 = ParentBlueprint(
+            name="Parent Two", phone=f"+9193{tail}33", school_id=school_id
+        )
+        session.add_all([admin, p1, p2])
+        session.commit()
+        for row in (admin, p1, p2):
+            session.refresh(row)
+        assert admin.id is not None and p1.id is not None and p2.id is not None
+        admin_id = admin.id
+        p1_id, p2_id = p1.id, p2.id
+        parent_ids.extend([p1_id, p2_id])
+        headers = {
+            "Authorization": f"Bearer {create_access_token({'sub': admin.email, 'role': 'admin'})}"
+        }
+
+    try:
+        with TestClient(app) as client:
+            ok_patch = client.patch(
+                f"/api/parents/{p2_id}",
+                headers=headers,
+                json={"phone": phone_b_raw},
+            )
+            assert ok_patch.status_code == 200
+            assert ok_patch.json()["phone"] == phone_b_norm
+
+            dup_patch = client.patch(
+                f"/api/parents/{p2_id}",
+                headers=headers,
+                json={"phone": phone_a},
+            )
+            assert dup_patch.status_code == 409
+
+            bad_patch = client.patch(
+                f"/api/parents/{p2_id}",
+                headers=headers,
+                json={"phone": "123"},
+            )
+            assert bad_patch.status_code == 400
+    finally:
+        with Session(engine) as session:
+            for pid in parent_ids:
+                p = session.get(ParentBlueprint, pid)
+                if p is not None:
+                    session.delete(p)
+            if admin_id is not None:
+                a = session.get(User, admin_id)
+                if a is not None:
+                    session.delete(a)
+            session.flush()
+            if school_id is not None:
+                s = session.get(School, school_id)
+                if s is not None:
+                    session.delete(s)
             session.commit()

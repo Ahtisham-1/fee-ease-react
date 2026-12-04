@@ -17,10 +17,10 @@ class ParentBlueprint(SQLModel, table=True):
  
 # For Parent Update
 class ParentUpdate(SQLModel):
-    name: str
-    phone: str
+    name: str | None = None
+    phone: str | None = None
 
 
 class ParentCreate(SQLModel):
-    name:str
-    phone:str
+    name: str
+    phone: str
