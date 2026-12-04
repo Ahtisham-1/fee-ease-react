@@ -9,8 +9,9 @@ from sqlmodel import Session, select
 from app.database import create_db_and_tables, engine, get_session
 from app.main import app
 from app.models.email_otp import OTP
-from app.models.fee import AssignFeesPayload, FeeCreate, FeeUpdate
+from app.models.fee import AssignFeesPayload, FeeCreate, FeeObligation, FeeUpdate
 from app.models.parent import ParentBlueprint
+from app.models.payment import Payment
 from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP
 from app.models.school import School
@@ -481,6 +482,124 @@ def test_student_payloads_validate_fees_and_normalize_phone():
                 a = session.get(User, admin_id)
                 if a is not None:
                     session.delete(a)
+            session.flush()
+            if school_id is not None:
+                s = session.get(School, school_id)
+                if s is not None:
+                    session.delete(s)
+            session.commit()
+
+
+def test_delete_student_and_fee_return_409_when_referenced():
+    create_db_and_tables()
+    suffix = uuid4().hex[:6]
+    tail = f"{int(suffix, 16) % 1_000_000:06d}"
+    school_id: int | None = None
+    admin_id: int | None = None
+    student_id: int | None = None
+    fee_id: int | None = None
+    payment_id: int | None = None
+
+    with Session(engine) as session:
+        school = School(name=f"Delete Guard School {suffix}")
+        session.add(school)
+        session.commit()
+        session.refresh(school)
+        assert school.id is not None
+        school_id = school.id
+
+        admin = User(
+            email=f"delete-guard-admin-{suffix}@example.com",
+            hashed_password=hash_password("StrongPass1"),
+            role="admin",
+            school_id=school_id,
+        )
+        student = StudentBlueprint(
+            student_name="Guarded Student",
+            phone=f"+9196{tail}66",
+            grade="5",
+            tuition_fee=1500,
+            school_id=school_id,
+        )
+        session.add_all([admin, student])
+        session.commit()
+        session.refresh(admin)
+        session.refresh(student)
+        assert admin.id is not None and student.id is not None
+        admin_id = admin.id
+        student_id = student.id
+
+        fee = FeeObligation(
+            student_id=student_id,
+            school_id=school_id,
+            fee_amount=1500,
+            month="May",
+            academic_year=2026,
+            fee_type="tuition",
+            fee_status="paid",
+        )
+        session.add(fee)
+        session.commit()
+        session.refresh(fee)
+        assert fee.id is not None
+        fee_id = fee.id
+
+        payment = Payment(
+            amount=1500,
+            date_time="2026-05-01T00:00:00Z",
+            fee_id=fee_id,
+            student_id=student_id,
+            school_id=school_id,
+            status="SUCCESS",
+        )
+        session.add(payment)
+        session.commit()
+        session.refresh(payment)
+        assert payment.id is not None
+        payment_id = payment.id
+
+        headers = {
+            "Authorization": f"Bearer {create_access_token({'sub': admin.email, 'role': 'admin'})}"
+        }
+
+    try:
+        with TestClient(app) as client:
+            assert (
+                client.delete(f"/api/students/{student_id}", headers=headers).status_code
+                == 409
+            )
+            assert (
+                client.delete(f"/api/fees/{fee_id}", headers=headers).status_code == 409
+            )
+
+            with Session(engine) as session:
+                saved_payment = session.get(Payment, payment_id)
+                if saved_payment is not None:
+                    session.delete(saved_payment)
+                    session.commit()
+                payment_id = None
+
+            assert (
+                client.delete(f"/api/fees/{fee_id}", headers=headers).status_code == 200
+            )
+            fee_id = None
+            assert (
+                client.delete(f"/api/students/{student_id}", headers=headers).status_code
+                == 200
+            )
+            student_id = None
+    finally:
+        with Session(engine) as session:
+            for model, row_id in (
+                (Payment, payment_id),
+                (FeeObligation, fee_id),
+                (StudentBlueprint, student_id),
+                (User, admin_id),
+            ):
+                if row_id is not None:
+                    row = session.get(model, row_id)
+                    if row is not None:
+                        session.delete(row)
             session.flush()
             if school_id is not None:
                 s = session.get(School, school_id)

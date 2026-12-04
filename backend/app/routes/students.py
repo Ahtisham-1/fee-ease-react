@@ -7,6 +7,7 @@ from app.database import SessionDep
 from app.models.fee import FeeObligation
 from app.models.pagination import PaginatedResponse, paginate_query
 from app.models.parent import ParentBlueprint
+from app.models.payment import Payment
 from app.models.student import StudentBlueprint, StudentUpdate, StudentCreate
 from app.security import (
     CurrentUser,
@@ -129,6 +130,23 @@ def delete_student(student_id: int, session: SessionDep, current_user: CurrentUs
     student = session.get(StudentBlueprint, student_id)
     if not student or student.school_id != current_user.school_id:
         raise HTTPException(status_code=404, detail="Item not found to be deleted")
+    has_fee = session.exec(
+        select(FeeObligation).where(
+            FeeObligation.student_id == student_id,
+            FeeObligation.school_id == current_user.school_id,
+        )
+    ).first()
+    has_payment = session.exec(
+        select(Payment).where(
+            Payment.student_id == student_id,
+            Payment.school_id == current_user.school_id,
+        )
+    ).first()
+    if has_fee is not None or has_payment is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete student with existing fee obligations or payments",
+        )
     session.delete(student)
     session.commit()
     return {"Ok": True}

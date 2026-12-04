@@ -6,6 +6,7 @@ from sqlmodel import col, select
 from app.database import SessionDep
 from app.models.fee import AssignFeesPayload, FeeCreate, FeeObligation, FeeUpdate
 from app.models.pagination import PaginatedResponse, paginate_query
+from app.models.payment import Payment
 from app.models.student import StudentBlueprint
 from app.security import CurrentUser, get_current_user, require_admin
 
@@ -115,6 +116,17 @@ def delete_fees(fees_id: int, session: SessionDep, current_user: CurrentUser):
     if not feeobligation or feeobligation.school_id != current_user.school_id:
         raise HTTPException(
             status_code=404, detail="No Fees details found to be deleted"
+        )
+    existing_payment = session.exec(
+        select(Payment).where(
+            Payment.fee_id == fees_id,
+            Payment.school_id == current_user.school_id,
+        )
+    ).first()
+    if existing_payment is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete fee that already has payments",
         )
     session.delete(feeobligation)
     session.commit()
