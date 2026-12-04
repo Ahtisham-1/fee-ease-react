@@ -6,6 +6,16 @@ interface LoginPageProps {
   onLogin: (email: string, password: string) => Promise<void>;
 }
 
+function validateSignupPassword(value: string): string | null {
+  if (value.length < 8) {
+    return "Password must contain at least 8 characters";
+  }
+  if (!/\p{L}/u.test(value) || !/\d/.test(value)) {
+    return "Password must include at least one letter and one number";
+  }
+  return null;
+}
+
 export function LoginPage({ onLogin }: LoginPageProps) {
 
   const [isRegistering, setIsRegistering] = useState(false);
@@ -37,12 +47,20 @@ export function LoginPage({ onLogin }: LoginPageProps) {
     setSuccessMsg("");
     setIsLoading(true);
 
+    const normalizedEmail = email.trim().toLowerCase();
+    const trimmedOtp = otpCode.trim();
+
     try {
       if (isRegistering) {
         if (!isVerifyingOtp) {
+          const passwordError = validateSignupPassword(password);
+          if (passwordError) {
+            setErrorMsg(passwordError);
+            return;
+          }
           if (
             cooldownSeconds > 0 &&
-            email.trim().toLowerCase() === otpEmail
+            normalizedEmail === otpEmail
           ) {
             setErrorMsg(
               `Please wait ${cooldownSeconds} seconds before requesting another OTP for this email.`,
@@ -51,20 +69,20 @@ export function LoginPage({ onLogin }: LoginPageProps) {
           }
 
           // STEP 1: Registration already creates the pending record and sends the OTP.
-          await registerApi(email, password);
+          await registerApi(normalizedEmail, password);
           setIsVerifyingOtp(true);
-          setOtpEmail(email.trim().toLowerCase());
+          setOtpEmail(normalizedEmail);
           setCooldownSeconds(60);
-          setSuccessMsg(`Account created! A 6-digit verification code was sent to ${email}`);
+          setSuccessMsg(`Account created! A 6-digit verification code was sent to ${normalizedEmail}`);
         } else {
           // STEP 2: Verify OTP code + Auto-login
-          await verifyOtpApi(email, otpCode);
+          await verifyOtpApi(normalizedEmail, trimmedOtp);
           setSuccessMsg("Email verified! Logging you in...");
-          await onLogin(email, password);
+          await onLogin(normalizedEmail, password);
         }
       } else {
         // Standard Login Mode
-        await onLogin(email, password);
+        await onLogin(normalizedEmail, password);
       }
     } catch (error) {
       if (error instanceof ApiError) {
@@ -82,9 +100,10 @@ export function LoginPage({ onLogin }: LoginPageProps) {
 
     setErrorMsg("");
     setIsLoading(true);
+    const normalizedEmail = email.trim().toLowerCase();
     try {
-      await registerApi(email, password);
-      setOtpEmail(email.trim().toLowerCase());
+      await registerApi(normalizedEmail, password);
+      setOtpEmail(normalizedEmail);
       setCooldownSeconds(60);
       setSuccessMsg("A new verification code was sent to your email.");
     } catch (error) {
@@ -138,8 +157,14 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="text-input"
+                minLength={isRegistering ? 8 : undefined}
                 required
               />
+              {isRegistering && (
+                <small style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginTop: '0.25rem' }}>
+                  Use at least 8 characters with letters and numbers.
+                </small>
+              )}
             </div>
           )}
 
