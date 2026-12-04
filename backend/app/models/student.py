@@ -28,9 +28,9 @@ class StudentUpdate(SQLModel):
     parent_id: int | None = None
     phone: str | None = None
     grade: str | None = None
-    tuition_fee: int | None = None
+    tuition_fee: int | None = Field(default=None, gt=0)
     has_transport: bool | None = None
-    transport_fee: int | None = None
+    transport_fee: int | None = Field(default=None, ge=0)
 
 
 class StudentCreate(SQLModel):
@@ -38,6 +38,6 @@ class StudentCreate(SQLModel):
     student_name: str
     phone: str
     grade: str
-    tuition_fee: int
+    tuition_fee: int = Field(gt=0)
     has_transport: bool = False
-    transport_fee: int = 0
+    transport_fee: int = Field(default=0, ge=0)

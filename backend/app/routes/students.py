@@ -8,7 +8,12 @@ from app.models.fee import FeeObligation
 from app.models.pagination import PaginatedResponse, paginate_query
 from app.models.parent import ParentBlueprint
 from app.models.student import StudentBlueprint, StudentUpdate, StudentCreate
-from app.security import CurrentUser, get_current_user, require_admin
+from app.security import (
+    CurrentUser,
+    get_current_user,
+    normalize_phone_or_400,
+    require_admin,
+)
 
 router = APIRouter(
     prefix="/api/students", tags=["Students"], dependencies=[Depends(get_current_user)]
@@ -62,7 +67,9 @@ def create_student(
         parent = session.get(ParentBlueprint, payload.parent_id)
         if not parent or parent.school_id != current_user.school_id:
             raise HTTPException(status_code=404, detail="Parent not found")
-    student = StudentBlueprint(**payload.model_dump(), school_id=current_user.school_id)
+    student_data = payload.model_dump()
+    student_data["phone"] = normalize_phone_or_400(payload.phone)
+    student = StudentBlueprint(**student_data, school_id=current_user.school_id)
     # Put it in the cart
     session.add(student)
     # Hit "save"
@@ -104,6 +111,8 @@ def update_student(
     if not student_db or student_db.school_id != current_user.school_id:
         raise HTTPException(status_code=404, detail="Student not found")
     student_data = student.model_dump(exclude_unset=True)
+    if student_data.get("phone") is not None:
+        student_data["phone"] = normalize_phone_or_400(student_data["phone"])
     if student_data.get("parent_id") is not None:
         parent = session.get(ParentBlueprint, student_data["parent_id"])
         if not parent or parent.school_id != current_user.school_id:

@@ -218,3 +218,11 @@ def normalize_phone(phone: str) -> str:
     if national_number[0] not in "6789":
         raise ValueError("Invalid phone number")
     return "+91" + national_number
+
+
+def normalize_phone_or_400(phone: str) -> str:
+    """Normalize a phone string or raise HTTP 400 with validation detail."""
+    try:
+        return normalize_phone(phone)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

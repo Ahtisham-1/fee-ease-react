@@ -14,6 +14,7 @@ from app.models.parent import ParentBlueprint
 from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP
 from app.models.school import School
+from app.models.student import StudentBlueprint, StudentCreate, StudentUpdate
 from app.models.user import User
 from app.security import create_access_token, hash_password
 from scripts.cleanup_expired_otps import cleanup_expired_records
@@ -372,6 +373,110 @@ def test_parent_update_normalizes_phone_and_blocks_duplicates():
                 p = session.get(ParentBlueprint, pid)
                 if p is not None:
                     session.delete(p)
+            if admin_id is not None:
+                a = session.get(User, admin_id)
+                if a is not None:
+                    session.delete(a)
+            session.flush()
+            if school_id is not None:
+                s = session.get(School, school_id)
+                if s is not None:
+                    session.delete(s)
+            session.commit()
+
+
+def test_student_payloads_validate_fees_and_normalize_phone():
+    with pytest.raises(ValidationError):
+        StudentCreate(
+            student_name="Zero Fee",
+            phone="+919876543210",
+            grade="5",
+            tuition_fee=0,
+        )
+    with pytest.raises(ValidationError):
+        StudentCreate(
+            student_name="Negative Transport",
+            phone="+919876543210",
+            grade="5",
+            tuition_fee=1000,
+            transport_fee=-50,
+        )
+    with pytest.raises(ValidationError):
+        StudentUpdate(tuition_fee=-10)
+    with pytest.raises(ValidationError):
+        StudentUpdate(transport_fee=-1)
+
+    create_db_and_tables()
+    suffix = uuid4().hex[:6]
+    tail = f"{int(suffix, 16) % 1_000_000:06d}"
+    school_id: int | None = None
+    admin_id: int | None = None
+    created_student_id: int | None = None
+
+    with Session(engine) as session:
+        school = School(name=f"Student Validation School {suffix}")
+        session.add(school)
+        session.commit()
+        session.refresh(school)
+        assert school.id is not None
+        school_id = school.id
+
+        admin = User(
+            email=f"student-val-admin-{suffix}@example.com",
+            hashed_password=hash_password("StrongPass1"),
+            role="admin",
+            school_id=school_id,
+        )
+        session.add(admin)
+        session.commit()
+        session.refresh(admin)
+        assert admin.id is not None
+        admin_id = admin.id
+        headers = {
+            "Authorization": f"Bearer {create_access_token({'sub': admin.email, 'role': 'admin'})}"
+        }
+
+    try:
+        with TestClient(app) as client:
+            bad_phone = client.post(
+                "/api/students/",
+                headers=headers,
+                json={
+                    "student_name": "Bad Phone",
+                    "phone": "123",
+                    "grade": "5",
+                    "tuition_fee": 1200,
+                },
+            )
+            assert bad_phone.status_code == 400
+
+            ok_create = client.post(
+                "/api/students/",
+                headers=headers,
+                json={
+                    "student_name": "Valid Phone",
+                    "phone": f"094{tail}44",
+                    "grade": "5",
+                    "tuition_fee": 1200,
+                },
+            )
+            assert ok_create.status_code == 200
+            created_student_id = ok_create.json()["id"]
+            assert ok_create.json()["phone"] == f"+9194{tail}44"
+
+            ok_patch = client.patch(
+                f"/api/students/{created_student_id}",
+                headers=headers,
+                json={"phone": f"95{tail}55"},
+            )
+            assert ok_patch.status_code == 200
+            assert ok_patch.json()["phone"] == f"+9195{tail}55"
+    finally:
+        with Session(engine) as session:
+            if created_student_id is not None:
+                st = session.get(StudentBlueprint, created_student_id)
+                if st is not None:
+                    session.delete(st)
             if admin_id is not None:
                 a = session.get(User, admin_id)
                 if a is not None:

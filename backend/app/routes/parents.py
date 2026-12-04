@@ -4,7 +4,7 @@ from sqlmodel import col, select
 from app.database import SessionDep
 from app.models.pagination import PaginatedResponse, paginate_query
 from app.models.parent import ParentBlueprint, ParentUpdate, ParentCreate
-from app.security import CurrentUser, normalize_phone, require_admin
+from app.security import CurrentUser, normalize_phone_or_400, require_admin
 
 router = APIRouter(
     prefix="/api/parents", tags=["Parents"], dependencies=[Depends(require_admin)]
@@ -16,10 +16,7 @@ router = APIRouter(
 def create_parent(
     payload: ParentCreate, session: SessionDep, current_user: CurrentUser
 ):
-    try:
-        phone = normalize_phone(payload.phone)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    phone = normalize_phone_or_400(payload.phone)
     if current_user.school_id is None:
         raise HTTPException(status_code=403, detail="Admin is not assigned to a school")
     existing_parent = session.exec(
@@ -98,10 +95,7 @@ def update_parent(
         raise HTTPException(status_code=404, detail="Parent not found")
     parent_data = parent.model_dump(exclude_unset=True, exclude_none=True)
     if parent_data.get("phone") is not None:
-        try:
-            normalized_phone = normalize_phone(parent_data["phone"])
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        normalized_phone = normalize_phone_or_400(parent_data["phone"])
         duplicate = session.exec(
             select(ParentBlueprint).where(
                 ParentBlueprint.phone == normalized_phone,
