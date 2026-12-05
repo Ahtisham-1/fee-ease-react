@@ -6,10 +6,10 @@ FeeEase is a school fee-management platform for schools in Kashmir. It enables a
 
 ## Current Project Status
 
-- **Current features:** Feature 9 (Pagination & Search), Feature 12 (School Isolation), Feature 13 (Controlled Admin Onboarding), Feature 14 (OTP Security Hardening), Feature 15 (Session Hardening), and Feature 11 polish (active school enforcement, DB readiness check, positive fee validation, expired OTP cleanup) are complete for the current development scope.
-- **Verification:** The backend suite has 45 tests and the latest full run passed all 45 (covering school isolation, active-school checks, controlled admin onboarding, PostgreSQL rate limiting, email/phone OTP security & cleanup, pagination/search/filters, health readiness, password policy, strict JWT claims, `/api/auth/me`, and token revocation on logout). Frontend `npm run build` (`tsc -b && vite build`) passes cleanly (`eslint` requires repairing a missing pre-existing module in `node_modules/@typescript-eslint/eslint-plugin`).
+- **Current features:** Feature 9 (Pagination & Search), Feature 12 (School Isolation), Feature 13 (Controlled Admin Onboarding), Feature 14 (OTP Security Hardening), Feature 15 (Session Hardening), and validation/cleanup hardening (active school enforcement, DB readiness check, positive fee & student tuition validation, parent/student phone normalization & duplicate checks, `409` delete conflict guards, client-side signup password rules, and manual + startup pruning of stale expired OTP/token/rate-limit records) are complete for the current development scope.
+- **Verification:** The backend suite has 51 tests and the latest full run passed all 51 (covering school isolation, active-school checks, controlled admin onboarding, PostgreSQL rate limiting, email/phone OTP security, resend invalidation, delivery failure rollback, whitespace trimming, startup & CLI cleanup, pagination/search/filters, health readiness, fee/student/parent validation, `409` delete guards, password policy, strict JWT claims, `/api/auth/me`, and token revocation on logout). Frontend `npm run build` (`tsc -b && vite build`) passes cleanly (`eslint` requires repairing a missing pre-existing module in `node_modules/@typescript-eslint/eslint-plugin`).
 - **SMS delivery:** The console provider is intentional during development. A real SMS provider is deferred.
-- **Feature numbering:** Features 11–14 follow the numbered Feature notes in Obsidian. Under `6-Month-Roadmap.md`, new FeeEase school CRUD features (Features 15–20) are paused after this hardening phase.
+- **Feature numbering:** Features 11–15 follow the numbered Feature notes in Obsidian. Under `6-Month-Roadmap.md`, new FeeEase school CRUD features (Features 16–20) are paused after this hardening phase until Month 4's Multi-Tenant AI Copilot integration.
 - **Local database:** Docker Compose exposes PostgreSQL on host port `5433` because another PostgreSQL service uses `5432`. The local backend `.env` points to Neon and should not be committed.
 
 ## Stack and Versions
@@ -44,6 +44,7 @@ FEE-EASE-PROJECT/
 ├── docs/
 │   └── PROJECT.md                     # Project status, architecture, flows, and notes
 ├── backend/
+│   ├── .dockerignore                  # Excludes caches, .env, and virtualenvs from Docker builds
 │   ├── Dockerfile                     # Backend container build instructions
 │   ├── pyproject.toml                 # Python project settings and uv dependencies
 │   ├── requirements.txt               # Older pip dependency list
@@ -51,7 +52,8 @@ FEE-EASE-PROJECT/
 │   ├── alembic.ini                    # Database migration configuration
 │   ├── app/
 │   │   ├── __init__.py                # Backend application package
-│   │   ├── main.py                    # FastAPI application and router setup
+│   │   ├── main.py                    # FastAPI application, router setup, and startup stale-record pruning
+│   │   ├── cleanup.py                 # Shared expired OTP, pending registration, token, and rate-limit cleanup
 │   │   ├── database.py                # PostgreSQL connection and session dependency
 │   │   ├── security.py                # Password, JWT, and OTP security helpers
 │   │   ├── rate_limiter.py            # Request rate limiting
@@ -93,12 +95,12 @@ FEE-EASE-PROJECT/
 │   │       ├── b2a0670f8e61_add_rate_limit_event_table.py
 │   │       └── d5d010446110_add_revoked_token_table.py
 │   ├── scripts/                       # Setup and maintenance commands
-│   │   ├── cleanup_expired_otps.py    # Deletes expired OTP and pending registration records
+│   │   ├── cleanup_expired_otps.py    # Deletes expired OTP, pending registration, token, and rate-limit records
 │   │   └── create_admin.py            # Creates the initial school and admin account
 │   └── tests/                         # Automated backend tests
 │       ├── test_admin_onboarding.py   # Controlled admin onboarding privilege tests
 │       ├── test_email_otp.py          # Email OTP expiry, lockout, and concurrency tests
-│       ├── test_health_and_validation.py # DB health readiness, positive fee validation, OTP cleanup
+│       ├── test_health_and_validation.py # Health readiness, fee/student/parent validation, delete guards, cleanup
 │       ├── test_otp_lifecycle.py      # OTP lifecycle tests
 │       ├── test_pagination_search.py  # Pagination, search, and filter scope tests
 │       ├── test_phone_otp_concurrency.py # Phone OTP linking and concurrent reuse tests
@@ -224,13 +226,13 @@ The school identity and ownership model tests do not connect to a database. Run 
 
 ### Registration Flow
 
-1. User enters email/password in "Register" mode
-2. Frontend calls `POST /api/auth/register`
-3. Backend creates `PendingRegistration` record and `OTP` hash
-4. Backend sends 6-digit OTP via email (Brevo service)
+1. User enters email/password in "Register" mode (`LoginPage.tsx` checks `>= 8` chars with letters and numbers before submit)
+2. Frontend calls `POST /api/auth/register` (backend enforces password strength + rate limit)
+3. Backend sends 6-digit OTP via email (Brevo service) before committing; delivery failure rolls back without deleting an active `PendingRegistration`
+4. Backend stores `PendingRegistration` (15-minute expiry) and `OTP` hash (5-minute expiry), invalidating older unused email OTPs after the 60-second resend cooldown
 5. User enters OTP on verification screen
 6. Frontend calls `POST /api/auth/verify_otp`
-7. Backend verifies OTP hash, creates `User` record, deletes pending records
+7. Backend trims surrounding whitespace on submitted OTPs, verifies the OTP hash, creates `User` record, and deletes pending records
 8. User is logged in via same JWT mechanism
 
 ### Phone OTP Parent Linking Flow
@@ -239,7 +241,7 @@ The school identity and ownership model tests do not connect to a database. Run 
 2. Frontend calls `POST /api/auth/phone/send-otp`
 3. Backend generates OTP hash and stores in `PhoneOTP` table
 4. Backend sends SMS via configured provider (console in dev)
-5. User submits OTP via `POST /api/auth/phone/verify-otp`
+5. User submits OTP via `POST /api/auth/phone/verify-otp` (backend trims surrounding whitespace before hashing)
 6. Backend finds `ParentBlueprint` by phone number
 7. Sets `current_user.parent_id` to link account
 8. User now accesses parent portal
@@ -326,31 +328,31 @@ School
 |--------|------|------|---------|
 | GET | / | Authenticated | List students (`PaginatedResponse`, `page`, `limit`, `search`; scoped by role) |
 | GET | /{student_id} | Authenticated | Get single student (scoped by ownership) |
-| POST | / | Admin only | Create new student |
-| PATCH | /{student_id} | Admin only | Update student |
-| DELETE | /{student_id} | Admin only | Delete student |
+| POST | / | Admin only | Create student (validates `tuition_fee > 0`, `transport_fee >= 0`, normalizes phone) |
+| PATCH | /{student_id} | Admin only | Update student (validates fee bounds, normalizes phone) |
+| DELETE | /{student_id} | Admin only | Delete student (`409` if referenced by fees or payments) |
 | GET | /student/{student_id} | Authenticated | Get student's fee obligations |
 
 ### Parents Router (`/api/parents`)
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| POST | / | Admin only | Create parent |
+| POST | / | Admin only | Create parent (normalizes phone) |
 | GET | / | Admin only | List all parents (`PaginatedResponse`, `page`, `limit`, `search`) |
 | GET | /{parent_id} | Admin only | Get single parent |
-| PATCH | /{parent_id} | Admin only | Update parent |
-| DELETE | /{parent_id} | Admin only | Delete parent |
+| PATCH | /{parent_id} | Admin only | Partial update parent (normalizes phone, `409` on duplicate school phone) |
+| DELETE | /{parent_id} | Admin only | Delete parent (`409` if linked students exist) |
 
 ### Fees Router (`/api/fees`)
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| POST | / | Admin only | Create single fee obligation |
-| POST | /assign | Admin only | Batch assign fees to class |
+| POST | / | Admin only | Create single fee obligation (`fee_amount > 0`) |
+| POST | /assign | Admin only | Batch assign fees to class (`assign_fees > 0`) |
 | GET | / | Authenticated | List fees (`PaginatedResponse`, `page`, `limit`, `month`, `fee_status`; scoped by role) |
 | GET | /{fees_id} | Authenticated | Get single fee (scoped by ownership) |
-| PATCH | /{fees_id} | Admin only | Update fee |
-| DELETE | /{fees_id} | Admin only | Delete fee |
+| PATCH | /{fees_id} | Admin only | Update fee (`fee_amount > 0` when provided) |
+| DELETE | /{fees_id} | Admin only | Delete fee (`409` if payments exist for that fee) |
 
 ### Payments Router (`/api/payments`)
 
@@ -385,7 +387,7 @@ School
 
 ## Known Gaps
 
-1. **Frontend E2E tests missing**: Backend pytest coverage now covers 45 integration tests, while browser end-to-end tests are still not added and `eslint` in `frontend/node_modules` needs reinstalling (`@typescript-eslint/eslint-plugin` missing rule module).
+1. **Frontend E2E tests missing**: Backend pytest coverage now covers 51 tests, while browser end-to-end tests are still not added and `eslint` in `frontend/node_modules` needs reinstalling (`@typescript-eslint/eslint-plugin` missing rule module).
 
 2. **Mock data in frontend**: `mockData.ts` shows empty arrays (`initialParents`, `initialStudents`, etc.) but type definitions expect these to be populated from backend API calls.
 
@@ -401,4 +403,4 @@ School
 
 8. **No audit logging**: Critical financial actions (payments, fee changes) are not logged.
 
-9. **No request validation decorators**: Some models lack Pydantic validators beyond what SQLModel provides.
+9. **Partial schema validation**: Fee amounts (`> 0`), student tuition/transport bounds, phone normalization, and signup/admin password strength are enforced, while some write schemas (such as `PaymentCreate.amount` model bounds or non-empty string lengths) still rely on route-level or basic type checks.
