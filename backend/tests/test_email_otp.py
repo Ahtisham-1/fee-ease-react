@@ -7,10 +7,11 @@ from app.database import engine
 from app.main import app
 from app.models.email_otp import OTP
 from app.models.pending_registration import PendingRegistration
+from app.models.revoked_token import RevokedToken
 from app.models.user import User
 from app.routes import auth
 from fastapi.testclient import TestClient
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 
 def _cleanup_email_records(email: str) -> None:
@@ -208,3 +209,220 @@ def test_two_concurrent_verify_otp_requests_create_only_one_user(monkeypatch):
             assert otp_row.is_used is True
     finally:
         _cleanup_email_records(email)
+
+
+def test_email_otp_resend_after_cooldown_invalidates_previous_otp(monkeypatch):
+    email = f"resend-{uuid4().hex}@example.com"
+    sent_codes: list[str] = []
+    codes = iter(["111111", "222222"])
+    monkeypatch.setattr(auth, "is_rate_limited", lambda _ip: False)
+    monkeypatch.setattr(auth, "generate_otp", lambda: next(codes))
+    monkeypatch.setattr(
+        auth, "send_otp_email", lambda recipient_email, otp: sent_codes.append(otp)
+    )
+
+    try:
+        with TestClient(app) as client:
+            first_res = client.post(
+                "/api/auth/register",
+                json={"email": email, "password": "password123"},
+            )
+            assert first_res.status_code == 200
+            assert sent_codes == ["111111"]
+
+            with Session(engine) as session:
+                otp_row = session.exec(select(OTP).where(OTP.email == email)).first()
+                assert otp_row is not None
+                otp_row.created_at = datetime.now(timezone.utc) - timedelta(seconds=61)
+                session.add(otp_row)
+                session.commit()
+
+            resend_res = client.post(
+                "/api/auth/register",
+                json={"email": email, "password": "password123"},
+            )
+            assert resend_res.status_code == 200
+            assert sent_codes == ["111111", "222222"]
+
+            with Session(engine) as session:
+                otps = session.exec(
+                    select(OTP).where(OTP.email == email).order_by(col(OTP.id))
+                ).all()
+                pending_rows = session.exec(
+                    select(PendingRegistration).where(
+                        PendingRegistration.email == email
+                    )
+                ).all()
+                assert len(otps) == 2
+                assert otps[0].is_used is True
+                assert otps[1].is_used is False
+                assert len(pending_rows) == 1
+
+            old_verify = client.post(
+                "/api/auth/verify_otp",
+                json={"email": email, "otp_code": sent_codes[0]},
+            )
+            assert old_verify.status_code == 400
+
+            trimmed_verify = client.post(
+                "/api/auth/verify_otp",
+                json={"email": email, "otp_code": f"  {sent_codes[1]}  "},
+            )
+            assert trimmed_verify.status_code == 200
+
+        with Session(engine) as session:
+            assert session.exec(select(User).where(User.email == email)).first() is not None
+            assert (
+                session.exec(
+                    select(PendingRegistration).where(
+                        PendingRegistration.email == email
+                    )
+                ).first()
+                is None
+            )
+    finally:
+        _cleanup_email_records(email)
+
+
+def test_email_delivery_failure_on_resend_preserves_pending_registration(monkeypatch):
+    email = f"fail-resend-{uuid4().hex}@example.com"
+    codes = iter(["123456", "654321"])
+    monkeypatch.setattr(auth, "is_rate_limited", lambda _ip: False)
+    monkeypatch.setattr(auth, "generate_otp", lambda: next(codes))
+    monkeypatch.setattr(auth, "send_otp_email", lambda recipient_email, otp: None)
+
+    def _fail_email(recipient_email: str, otp: str) -> None:
+        raise RuntimeError("SMTP delivery unavailable")
+
+    try:
+        with TestClient(app) as client:
+            first_res = client.post(
+                "/api/auth/register",
+                json={"email": email, "password": "password123"},
+            )
+            assert first_res.status_code == 200
+
+            with Session(engine) as session:
+                otp_row = session.exec(select(OTP).where(OTP.email == email)).first()
+                assert otp_row is not None
+                otp_row.created_at = datetime.now(timezone.utc) - timedelta(seconds=61)
+                session.add(otp_row)
+                session.commit()
+
+            monkeypatch.setattr(auth, "send_otp_email", _fail_email)
+            failed_resend = client.post(
+                "/api/auth/register",
+                json={"email": email, "password": "password123"},
+            )
+            assert failed_resend.status_code == 502
+
+            with Session(engine) as session:
+                otps = session.exec(select(OTP).where(OTP.email == email)).all()
+                pending = session.exec(
+                    select(PendingRegistration).where(
+                        PendingRegistration.email == email
+                    )
+                ).first()
+                assert len(otps) == 1
+                assert otps[0].is_used is False
+                assert pending is not None
+
+            verify_original = client.post(
+                "/api/auth/verify_otp",
+                json={"email": email, "otp_code": "123456"},
+            )
+            assert verify_original.status_code == 200
+
+        with Session(engine) as session:
+            assert session.exec(select(User).where(User.email == email)).first() is not None
+    finally:
+        _cleanup_email_records(email)
+
+
+def test_app_lifespan_prunes_stale_expired_records():
+    uid = uuid4().hex
+    stale_email = f"stale-{uid}@example.com"
+    fresh_email = f"fresh-{uid}@example.com"
+    stale_jti = f"stale-jti-{uid}"
+    fresh_jti = f"fresh-jti-{uid}"
+    now = datetime.now(timezone.utc)
+
+    try:
+        with Session(engine) as session:
+            session.add(
+                OTP(
+                    email=stale_email,
+                    otp_hash="stale-hash",
+                    created_at=now - timedelta(hours=3),
+                    expires_at=now - timedelta(hours=2),
+                )
+            )
+            session.add(
+                PendingRegistration(
+                    email=stale_email,
+                    hashed_password="hashed-password",
+                    role="parent",
+                    created_at=now - timedelta(hours=3),
+                    expires_at=now - timedelta(hours=2),
+                )
+            )
+            session.add(
+                RevokedToken(
+                    jti=stale_jti,
+                    expires_at=now - timedelta(hours=2),
+                )
+            )
+            session.add(
+                OTP(
+                    email=fresh_email,
+                    otp_hash="fresh-hash",
+                    created_at=now - timedelta(minutes=6),
+                    expires_at=now - timedelta(seconds=10),
+                )
+            )
+            session.add(
+                RevokedToken(
+                    jti=fresh_jti,
+                    expires_at=now - timedelta(seconds=10),
+                )
+            )
+            session.commit()
+
+        with TestClient(app):
+            pass
+
+        with Session(engine) as session:
+            assert session.exec(select(OTP).where(OTP.email == stale_email)).first() is None
+            assert (
+                session.exec(
+                    select(PendingRegistration).where(
+                        PendingRegistration.email == stale_email
+                    )
+                ).first()
+                is None
+            )
+            assert (
+                session.exec(
+                    select(RevokedToken).where(RevokedToken.jti == stale_jti)
+                ).first()
+                is None
+            )
+            assert (
+                session.exec(select(OTP).where(OTP.email == fresh_email)).first()
+                is not None
+            )
+            assert (
+                session.exec(
+                    select(RevokedToken).where(RevokedToken.jti == fresh_jti)
+                ).first()
+                is not None
+            )
+    finally:
+        _cleanup_email_records(stale_email)
+        _cleanup_email_records(fresh_email)
+        with Session(engine) as session:
+            for token in session.exec(
+                select(RevokedToken).where(col(RevokedToken.jti).in_([stale_jti, fresh_jti]))
+            ).all():
+                session.delete(token)
+            session.commit()
