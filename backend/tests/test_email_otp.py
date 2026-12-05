@@ -3,15 +3,14 @@ from datetime import datetime, timedelta, timezone
 from threading import Barrier
 from uuid import uuid4
 
-from fastapi.testclient import TestClient
-from sqlmodel import Session, select
-
 from app.database import engine
 from app.main import app
 from app.models.email_otp import OTP
 from app.models.pending_registration import PendingRegistration
 from app.models.user import User
 from app.routes import auth
+from fastapi.testclient import TestClient
+from sqlmodel import Session, select
 
 
 def _cleanup_email_records(email: str) -> None:
@@ -52,8 +51,8 @@ def test_email_otp_expires_after_five_minutes(monkeypatch):
             assert timedelta(minutes=4, seconds=50) <= otp_lifetime <= timedelta(
                 minutes=5, seconds=10
             )
-            assert timedelta(minutes=4, seconds=50) <= pending_lifetime <= timedelta(
-                minutes=5, seconds=10
+            assert timedelta(minutes=14, seconds=50) <= pending_lifetime <= timedelta(
+                minutes=15, seconds=10
             )
     finally:
         _cleanup_email_records(email)

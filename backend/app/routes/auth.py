@@ -37,6 +37,7 @@ from app.sms_service import send_otp_sms
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 EMAIL_OTP_EXPIRY_MINUTES = 5
+PENDING_REGISTRATION_EXPIRY_MINUTES = 15
 
 
 # Email OTP
@@ -77,19 +78,8 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
         select(PendingRegistration).where(PendingRegistration.email == email)
     ).first()
     if pending:
-        expiry = pending.expires_at
-        if expiry.tzinfo is None:
-            expiry = expiry.replace(tzinfo=timezone.utc)
-        if expiry > now:
-            raise HTTPException(
-                status_code=409,
-                detail="Registration already pending. Please try again later",
-            )
-
-        # Expired registration: remove it so a fresh attempt can begin.
         session.delete(pending)
 
-        # Invalidate older OTPs for this email.
         previous_otps = session.exec(select(OTP).where(OTP.email == email)).all()
         for previous_otp in previous_otps:
             if not previous_otp.is_used:
@@ -99,7 +89,7 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
         hashed_password=hash_password(payload.password),
         role="parent",
         created_at=now,
-        expires_at=now + timedelta(minutes=EMAIL_OTP_EXPIRY_MINUTES),
+        expires_at=now + timedelta(minutes=PENDING_REGISTRATION_EXPIRY_MINUTES),
     )
     code = generate_otp()
     new_otp = OTP(
@@ -121,12 +111,10 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
         logger.exception("Registration OTP email delivery failed")
         session.delete(new_otp)
         session.delete(pending_registration)
-
         try:
             session.commit()
         except Exception:
             session.rollback()
-
         raise HTTPException(
             status_code=502,
             detail="Could not send verification email. Please try again",
