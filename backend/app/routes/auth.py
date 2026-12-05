@@ -73,17 +73,30 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
             raise HTTPException(
                 status_code=429, detail="Please wait before requesting another OTP"
             )
-    # Check for an existing pending registration.
-    pending = session.exec(
+    code = generate_otp()
+    try:
+        send_otp_email(recipient_email=email, otp=code)
+    except Exception:
+        logger.exception("Registration OTP email delivery failed")
+        session.rollback()
+        raise HTTPException(
+            status_code=502,
+            detail="Could not send verification email. Please try again",
+        )
+
+    # Clear previous pending signups and invalidate any older unused OTPs.
+    pending_rows = session.exec(
         select(PendingRegistration).where(PendingRegistration.email == email)
-    ).first()
-    if pending:
+    ).all()
+    for pending in pending_rows:
         session.delete(pending)
 
-        previous_otps = session.exec(select(OTP).where(OTP.email == email)).all()
-        for previous_otp in previous_otps:
-            if not previous_otp.is_used:
-                previous_otp.is_used = True
+    previous_otps = session.exec(
+        select(OTP).where(OTP.email == email, col(OTP.is_used).is_(False))
+    ).all()
+    for previous_otp in previous_otps:
+        previous_otp.is_used = True
+
     pending_registration = PendingRegistration(
         email=email,
         hashed_password=hash_password(payload.password),
@@ -91,7 +104,6 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
         created_at=now,
         expires_at=now + timedelta(minutes=PENDING_REGISTRATION_EXPIRY_MINUTES),
     )
-    code = generate_otp()
     new_otp = OTP(
         email=email,
         otp_hash=protect_otp(code, email),
@@ -105,20 +117,6 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
     except Exception:
         session.rollback()
         raise HTTPException(status_code=500, detail="Could not start registration")
-    try:
-        send_otp_email(recipient_email=email, otp=code)
-    except Exception:
-        logger.exception("Registration OTP email delivery failed")
-        session.delete(new_otp)
-        session.delete(pending_registration)
-        try:
-            session.commit()
-        except Exception:
-            session.rollback()
-        raise HTTPException(
-            status_code=502,
-            detail="Could not send verification email. Please try again",
-        )
     return {"message": "verification code sent. Complete OTP verification to register"}
 
 
