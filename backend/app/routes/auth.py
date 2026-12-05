@@ -193,7 +193,7 @@ def verify_otp_email(
         raise HTTPException(
             status_code=429, detail="Too many failed attempts. This code is now locked."
         )
-    submitted_otp_hash = protect_otp(request.otp_code, email)
+    submitted_otp_hash = protect_otp(request.otp_code.strip(), email)
     if not hmac.compare_digest(submitted_otp_hash, db_otp.otp_hash):
         db_otp.attempts += 1
         session.commit()
@@ -333,7 +333,7 @@ def verify_phone_otp(
     if phone_otp.attempts >= 3:
         raise HTTPException(429, detail="Too many failed attempts. This code is locked")
 
-    expected_hash = protect_otp(payload.otp_code, phone_number)
+    expected_hash = protect_otp(payload.otp_code.strip(), phone_number)
 
     if not hmac.compare_digest(expected_hash, phone_otp.otp_hash):
         phone_otp.attempts += 1

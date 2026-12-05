@@ -1,12 +1,14 @@
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlmodel import Session
 
-from app.database import SessionDep, create_db_and_tables
+from app.cleanup import cleanup_expired_records
+from app.database import SessionDep, create_db_and_tables, engine
 from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP
 from app.models.rate_limit import RateLimitEvent
@@ -14,10 +16,17 @@ from app.models.revoked_token import RevokedToken
 from app.models.school import School
 from app.routes import auth, fees, parents, payments, students
 
+STARTUP_CLEANUP_GRACE_HOURS = 1
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     create_db_and_tables()
+    stale_cutoff = datetime.now(timezone.utc) - timedelta(
+        hours=STARTUP_CLEANUP_GRACE_HOURS
+    )
+    with Session(engine) as session:
+        cleanup_expired_records(session, now=stale_cutoff)
     yield
 
 
