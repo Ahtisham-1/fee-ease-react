@@ -139,12 +139,16 @@ def test_jwt_validation_requires_access_claims_and_jti():
 
     now = datetime.now(timezone.utc)
     future = now + timedelta(minutes=30)
+    past = now - timedelta(minutes=5)
 
     invalid_tokens = [
         jwt.encode({"sub": admin_email, "jti": "id-1", "token_type": "access"}, SECRET_KEY, algorithm=ALGORITHM),
         jwt.encode({"sub": admin_email, "exp": future, "token_type": "access"}, SECRET_KEY, algorithm=ALGORITHM),
         jwt.encode({"sub": admin_email, "exp": future, "jti": "id-2", "token_type": "refresh"}, SECRET_KEY, algorithm=ALGORITHM),
         jwt.encode({"sub": "", "exp": future, "jti": "id-3", "token_type": "access"}, SECRET_KEY, algorithm=ALGORITHM),
+        jwt.encode({"sub": admin_email, "exp": past, "jti": "id-4", "token_type": "access"}, SECRET_KEY, algorithm=ALGORITHM),
+        jwt.encode({"sub": admin_email, "exp": future, "jti": "id-5", "token_type": "access"}, "wrong-secret-key-for-tampered-jwt-check", algorithm=ALGORITHM),
+        "not.a.valid.jwt",
     ]
 
     try:
