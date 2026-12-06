@@ -4,6 +4,7 @@ import {
   getToken,
   setAuthToken,
   clearAuthToken,
+  setUnauthorizedHandler,
 } from "../services/apiClient";
 import {
   getCurrentUserApi,
@@ -30,6 +31,14 @@ export function useAuth() {
   const [userRole, setUserRole] = useState<string>(
     getRoleFromToken(getToken()),
   );
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setIsLoggedIn(false);
+      setUserRole("parent");
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
 
   useEffect(() => {
     const token = getToken();

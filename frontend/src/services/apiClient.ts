@@ -8,6 +8,11 @@ export const API_BASE: string =
 
 const REQUEST_TIMEOUT_MS = 15000;
 const TOKEN_KEY = "fee_ease_auth_token";
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -101,6 +106,14 @@ export async function requestJson<T>(
   const parsed = await parseJson(response);
 
   if (!response.ok) {
+    if (response.status === 401 && mergedHeaders.has("Authorization")) {
+      clearAuthToken();
+      unauthorizedHandler?.();
+      throw new ApiError(
+        "Your session expired. Please log in again.",
+        response.status,
+      );
+    }
     throw new ApiError(
       extractErrorMessage(parsed, `Request failed (${response.status})`),
       response.status,

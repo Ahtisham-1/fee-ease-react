@@ -139,8 +139,20 @@ export function App() {
     useState<boolean>(false);
 
   useEffect(() => {
-    // If the user isn't logged in yet, don't try to fetch protected data!
-    if (!isLoggedIn) return;
+    if (!isLoggedIn) {
+      setParentsDatabase(initialParents);
+      setStudentsDatabase([]);
+      setFeeObligationsDatabase(initialFeeObligations);
+      setPaymentsDatabase([]);
+      setSelectedStudentProfileId("");
+      setDataLoadError(null);
+      setIsLoadingSchoolData(false);
+      setStudentTargetForEdit(null);
+      setIsEditStudentRecordModalOpen(false);
+      setActiveAdminTab("overview");
+      setActiveParentTab("home");
+      return;
+    }
 
     let cancelled = false;
 
