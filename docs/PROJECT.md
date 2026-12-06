@@ -6,8 +6,8 @@ FeeEase is a school fee-management platform for schools in Kashmir. It enables a
 
 ## Current Project Status
 
-- **Current features:** Feature 9 (Pagination & Search), Feature 12 (School Isolation), Feature 13 (Controlled Admin Onboarding), Feature 14 (OTP Security Hardening), Feature 15 (Session Hardening), and validation/cleanup hardening (active school enforcement, DB readiness check, positive fee & student tuition validation, parent/student phone normalization & duplicate checks, `409` delete conflict guards, client-side signup password rules, and manual + startup pruning of stale expired OTP/token/rate-limit records) are complete for the current development scope.
-- **Verification:** The backend suite has 51 tests and the latest full run passed all 51 (covering school isolation, active-school checks, controlled admin onboarding, PostgreSQL rate limiting, email/phone OTP security, resend invalidation, delivery failure rollback, whitespace trimming, startup & CLI cleanup, pagination/search/filters, health readiness, fee/student/parent validation, `409` delete guards, password policy, strict JWT claims, `/api/auth/me`, and token revocation on logout). Frontend `npm run build` (`tsc -b && vite build`) passes cleanly (`eslint` requires repairing a missing pre-existing module in `node_modules/@typescript-eslint/eslint-plugin`).
+- **Current features:** Feature 9 (Pagination & Search), Feature 12 (School Isolation), Feature 13 (Controlled Admin Onboarding), Feature 14 (OTP Security Hardening), Feature 15 (Authentication and Session Hardening: expired/tampered JWT tests, mid-session `401` sign-out, logout state cleanup, console-clean frontend handlers, `.env.example` templates, and documented token-storage trade-off), and validation/cleanup hardening are complete for the current development scope (production HTTPS deploy verification happens at deployment time).
+- **Verification:** The backend suite has 51 tests and the latest full run passed all 51 (covering school isolation, active-school checks, controlled admin onboarding, PostgreSQL rate limiting, email/phone OTP security, resend invalidation, delivery failure rollback, whitespace trimming, startup & CLI cleanup, pagination/search/filters, health readiness, fee/student/parent validation, `409` delete guards, password policy, strict/expired/tampered JWT checks, `/api/auth/me`, and token revocation on logout). Frontend `npm run build` (`tsc -b && vite build`) passes cleanly (`eslint` requires repairing a missing pre-existing module in `node_modules/@typescript-eslint/eslint-plugin`).
 - **SMS delivery:** The console provider is intentional during development. A real SMS provider is deferred.
 - **Feature numbering:** Features 11–15 follow the numbered Feature notes in Obsidian. Under `6-Month-Roadmap.md`, new FeeEase school CRUD features (Features 16–20) are paused after this hardening phase until Month 4's Multi-Tenant AI Copilot integration.
 - **Local database:** Docker Compose exposes PostgreSQL on host port `5433` because another PostgreSQL service uses `5432`. The local backend `.env` points to Neon and should not be committed.
@@ -45,6 +45,7 @@ FEE-EASE-PROJECT/
 │   └── PROJECT.md                     # Project status, architecture, flows, and notes
 ├── backend/
 │   ├── .dockerignore                  # Excludes caches, .env, and virtualenvs from Docker builds
+│   ├── .env.example                   # Placeholder backend environment variables for setup/deploy
 │   ├── Dockerfile                     # Backend container build instructions
 │   ├── pyproject.toml                 # Python project settings and uv dependencies
 │   ├── requirements.txt               # Older pip dependency list
@@ -111,6 +112,7 @@ FEE-EASE-PROJECT/
 │       ├── test_school_student_reads.py # Admin student and fee read isolation
 │       └── test_session_hardening.py  # Password policy, strict JWT claims, /me, and logout revocation
 └── frontend/
+    ├── .env.example                   # Placeholder frontend API URL configuration for deploy
     ├── index.html                     # Browser HTML entry page
     ├── package.json                   # Frontend scripts and dependencies
     ├── package-lock.json              # Locked JavaScript dependency versions
@@ -384,6 +386,8 @@ School
 6. **Rate limiting**: Registration and phone OTP requests use PostgreSQL-backed IP rate limiting (5 requests per 10 minutes) that persists across server restarts.
 
 7. **School isolation**: Complete for the current school-owned models and routes. Features 12.4–12.6 scope collection lists, ID-based reads, and writes. Feature 12.7 tests cross-school denial, including checks that rejected writes do not change or create records. The Feature 12.3 migration was applied and its backfill verified locally.
+
+8. **Token storage decision (Feature 15.3)**: The frontend keeps the Bearer JWT in `localStorage` (`fee_ease_auth_token`) for this cross-origin SPA stage rather than cross-site cookies, accepting the XSS trade-off for now and limiting exposure with React DOM escaping, 60-minute token expiry, mid-session `401` auto-signout, logout `jti` revocation, and logout state reset. Before a wider production rollout, migrating to `HttpOnly` + `Secure` + `SameSite` cookies with CSRF protection remains recommended.
 
 ## Known Gaps
 
