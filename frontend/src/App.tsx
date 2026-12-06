@@ -204,7 +204,6 @@ export function App() {
           }
         }
       } catch (error) {
-        console.error("Failed to load data from database", error);
         if (!cancelled) {
           setDataLoadError(
             error instanceof Error
@@ -298,7 +297,6 @@ export function App() {
         `Successfully enrolled student ${enrollmentData.studentName} into Class ${enrollmentData.grade}!`,
       );
     } catch (error) {
-      console.error("Failed to enroll student:", error);
       alert(
         error instanceof Error
           ? error.message
@@ -349,7 +347,6 @@ export function App() {
         `Successfully removed ${studentToDelete.name} from school records.`,
       );
     } catch (error) {
-      console.error("Failed to delete student:", error);
       alert(
         error instanceof Error
           ? error.message
@@ -424,7 +421,6 @@ export function App() {
         );
       }
     } catch (error) {
-      console.error("Failed to save student profile:", error);
       alert(
         error instanceof Error
           ? error.message
@@ -512,10 +508,6 @@ export function App() {
         `Promoted ${promotedIds.length} students from Class ${selectedGradeForFilter} to Class ${nextGradeLevel}!`,
       );
     } else {
-      console.error(
-        `${failedCount} promotion(s) failed to save`,
-        results.filter((r) => r.status === "rejected"),
-      );
       alert(
         `Promoted ${promotedIds.length} students, but ${failedCount} could not be saved. Check the backend connection and try again.`,
       );

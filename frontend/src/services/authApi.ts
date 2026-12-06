@@ -34,14 +34,13 @@ export async function loginApi(
 export async function registerApi(
   email: string,
   password: string,
-  role: string = "parent",
 ): Promise<void> {
   const response = await fetch(`${API_BASE}/api/auth/register`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ email, password, role }),
+    body: JSON.stringify({ email, password }),
   });
 
   if (!response.ok) {
@@ -51,29 +50,6 @@ export async function registerApi(
       response.status,
     );
   }
-}
-
-/**
- * 1. Request an OTP to be emailed to the user
- */
-export async function requestOtpApi(
-  email: string,
-): Promise<{ message: string }> {
-  const response = await fetch(`${API_BASE}/api/auth/request_otp`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email }),
-  });
-
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new ApiError(
-      errorData.detail || "Failed to send OTP",
-      response.status,
-    );
-  }
-
-  return response.json();
 }
 
 /**
