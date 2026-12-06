@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 // ---> AUTH IMPORTS <---
 import { useAuth } from "./hooks/useAuth";
 import { LoginPage } from "./pages/LoginPage";
+import { ApiError } from "./services/apiClient";
 // ----------------------
 import type {
   Role,
@@ -74,7 +75,7 @@ export function App() {
    * WHAT: We use our custom hook to check if the user has a valid token and get their real role!
    * WHY: This is the "bouncer" for the entire visual app. If they don't have a token, we don't show the dashboard.
    */
-  const { isLoggedIn, userRole, login, logout } = useAuth();
+  const { isLoggedIn, userRole, authNotice, login, logout } = useAuth();
 
   // --------------------------------------------------------------------------
   // GLOBAL APPLICATION NAVIGATION STATE
@@ -146,7 +147,7 @@ export function App() {
       setPaymentsDatabase([]);
       setSelectedStudentProfileId("");
       setDataLoadError(null);
-      setIsLoadingSchoolData(false);
+      setIsLoadingSchoolData(true);
       setStudentTargetForEdit(null);
       setIsEditStudentRecordModalOpen(false);
       setActiveAdminTab("overview");
@@ -352,11 +353,13 @@ export function App() {
           ? error.message
           : "Failed to remove the student. Please try again.",
       );
-      // Some fee rows may have been deleted before the failure — re-sync.
-      try {
-        setFeeObligationsDatabase(await getFees());
-      } catch {
-        /* keep the current local state */
+      // Some fee rows may have been deleted before the failure — re-sync unless signed out.
+      if (!(error instanceof ApiError && error.status === 401)) {
+        try {
+          setFeeObligationsDatabase(await getFees());
+        } catch {
+          /* keep the current local state */
+        }
       }
     }
   }
@@ -426,16 +429,18 @@ export function App() {
           ? error.message
           : "Failed to save changes. Check the backend connection.",
       );
-      // Re-sync from the server so the UI never shows unsaved data.
-      try {
-        const [parentsFromDb, studentsFromDb] = await Promise.all([
-          getParents(),
-          getStudents(),
-        ]);
-        setParentsDatabase(parentsFromDb);
-        setStudentsDatabase(studentsFromDb);
-      } catch {
-        /* keep the current local state */
+      // Re-sync from the server so the UI never shows unsaved data, unless signed out.
+      if (!(error instanceof ApiError && error.status === 401)) {
+        try {
+          const [parentsFromDb, studentsFromDb] = await Promise.all([
+            getParents(),
+            getStudents(),
+          ]);
+          setParentsDatabase(parentsFromDb);
+          setStudentsDatabase(studentsFromDb);
+        } catch {
+          /* keep the current local state */
+        }
       }
     }
   }
@@ -536,7 +541,7 @@ export function App() {
   // ---> THE BOUNCER <---
   // If they don't have a token (isLoggedIn is false), stop everything and show the Login Page
   if (!isLoggedIn) {
-    return <LoginPage onLogin={login} />;
+    return <LoginPage onLogin={login} sessionMessage={authNotice} />;
   }
 
   return (

@@ -82,6 +82,7 @@ export async function requestJson<T>(
   if (token && !mergedHeaders.has("Authorization")) {
     mergedHeaders.set("Authorization", `Bearer ${token}`);
   }
+  const requestAuthHeader = mergedHeaders.get("Authorization");
 
   let response: Response;
   try {
@@ -106,9 +107,12 @@ export async function requestJson<T>(
   const parsed = await parseJson(response);
 
   if (!response.ok) {
-    if (response.status === 401 && mergedHeaders.has("Authorization")) {
-      clearAuthToken();
-      unauthorizedHandler?.();
+    if (response.status === 401 && requestAuthHeader?.startsWith("Bearer ")) {
+      const currentToken = getToken();
+      if (currentToken && requestAuthHeader === `Bearer ${currentToken}`) {
+        clearAuthToken();
+        unauthorizedHandler?.();
+      }
       throw new ApiError(
         "Your session expired. Please log in again.",
         response.status,

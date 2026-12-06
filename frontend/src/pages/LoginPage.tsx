@@ -4,6 +4,7 @@ import { registerApi, verifyOtpApi } from '../services/authApi';
 
 interface LoginPageProps {
   onLogin: (email: string, password: string) => Promise<void>;
+  sessionMessage?: string | null;
 }
 
 function validateSignupPassword(value: string): string | null {
@@ -16,7 +17,7 @@ function validateSignupPassword(value: string): string | null {
   return null;
 }
 
-export function LoginPage({ onLogin }: LoginPageProps) {
+export function LoginPage({ onLogin, sessionMessage }: LoginPageProps) {
 
   const [isRegistering, setIsRegistering] = useState(false);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
@@ -121,9 +122,9 @@ export function LoginPage({ onLogin }: LoginPageProps) {
         </h2>
         
         {/* Status banners for errors and successes */}
-        {errorMsg && (
+        {(errorMsg || (!successMsg && sessionMessage)) && (
           <div className="status-banner warning">
-            {errorMsg}
+            {errorMsg || sessionMessage}
           </div>
         )}
         

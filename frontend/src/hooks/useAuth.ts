@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  ApiError,
   getToken,
   setAuthToken,
   clearAuthToken,
@@ -26,7 +25,7 @@ function getRoleFromToken(token: string | null): string {
 
 export function useAuth() {
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(!!getToken());
-
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const [userRole, setUserRole] = useState<string>(
     getRoleFromToken(getToken()),
@@ -34,6 +33,7 @@ export function useAuth() {
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      setAuthNotice("Your session expired. Please log in again.");
       setIsLoggedIn(false);
       setUserRole("parent");
     });
@@ -41,22 +41,17 @@ export function useAuth() {
   }, []);
 
   useEffect(() => {
-    const token = getToken();
-    if (!token) return;
+    const initialToken = getToken();
+    if (!initialToken) return;
     let cancelled = false;
     getCurrentUserApi()
       .then((me) => {
-        if (!cancelled) {
+        if (!cancelled && getToken() === initialToken) {
           setUserRole(me.role);
         }
       })
-      .catch((error) => {
-        if (cancelled) return;
-        if (error instanceof ApiError && error.status === 401) {
-          clearAuthToken();
-          setIsLoggedIn(false);
-          setUserRole("parent");
-        }
+      .catch(() => {
+        // Matching-token 401 is handled by apiClient.requestJson.
       });
     return () => {
       cancelled = true;
@@ -65,6 +60,7 @@ export function useAuth() {
 
   const login = async (email: string, password: string) => {
     const response = await loginApi(email, password);
+    setAuthNotice(null);
     setAuthToken(response.access_token);
     setIsLoggedIn(true);
 
@@ -73,6 +69,7 @@ export function useAuth() {
 
   const logout = () => {
     const token = getToken();
+    setAuthNotice(null);
     clearAuthToken();
     setIsLoggedIn(false);
     setUserRole("parent");
@@ -84,6 +81,7 @@ export function useAuth() {
   return {
     isLoggedIn,
     userRole,
+    authNotice,
     login,
     logout,
   };
