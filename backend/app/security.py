@@ -197,6 +197,22 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
+def normalize_email_or_400(email: str) -> str:
+    """Normalize an email address and enforce basic local@domain syntax."""
+    cleaned = normalize_email(email)
+    local, sep, domain = cleaned.partition("@")
+    if (
+        not cleaned
+        or not sep
+        or not local
+        or not domain
+        or "@" in domain
+        or " " in cleaned
+    ):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address")
+    return cleaned
+
+
 def normalize_phone(phone: str) -> str:
     cleaned_phone = re.sub(r"[^\d+]", "", phone)
 

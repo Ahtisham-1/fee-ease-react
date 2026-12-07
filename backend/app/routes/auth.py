@@ -24,7 +24,8 @@ from app.security import (
     generate_otp,
     hash_password,
     normalize_email,
-    normalize_phone,
+    normalize_email_or_400,
+    normalize_phone_or_400,
     oauth2_scheme,
     protect_otp,
     require_admin,
@@ -51,7 +52,7 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
             status_code=429,
             detail="Too many registration requests. Please try again later",
         )
-    email = normalize_email(payload.email)
+    email = normalize_email_or_400(payload.email)
     try:
         validate_password_strength(payload.password)
     except ValueError as exc:
@@ -162,7 +163,7 @@ def verify_otp_email(
     request: OTPVerifyRequest,
     session: Session = Depends(get_session),
 ):
-    email = normalize_email(request.email)
+    email = normalize_email_or_400(request.email)
     db_otp = session.exec(
         select(OTP)
         .where(OTP.email == email)
@@ -237,11 +238,11 @@ def send_phone_otp(
     if rate_limited is True:
         raise HTTPException(429, detail="Too many OTP requests. Please try again later")
     now = datetime.now(timezone.utc)
-    phone_number = normalize_phone(payload.phone)
+    phone_number = normalize_phone_or_400(payload.phone)
 
     if current_user.id is None:
         raise HTTPException(
-            status_code=500, detail="Authenticated user has not database ID"
+            status_code=500, detail="Authenticated user has no database ID"
         )
 
     latest_otp = session.exec(
@@ -306,7 +307,7 @@ def verify_phone_otp(
     if current_user.id is None:
         raise HTTPException(500, detail="Authenticated user has no database ID")
 
-    phone_number = normalize_phone(payload.phone)
+    phone_number = normalize_phone_or_400(payload.phone)
     phone_otp = session.exec(
         select(PhoneOTP)
         .where(
@@ -375,7 +376,7 @@ def create_school_admin(
     current_admin: Annotated[User, Depends(require_admin)],
     session: SessionDep,
 ):
-    email = normalize_email(payload.email)
+    email = normalize_email_or_400(payload.email)
     try:
         validate_password_strength(payload.password)
     except ValueError as exc:
