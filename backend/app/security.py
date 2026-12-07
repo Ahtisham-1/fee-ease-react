@@ -226,3 +226,11 @@ def normalize_phone_or_400(phone: str) -> str:
         return normalize_phone(phone)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def require_non_empty_text(value: str, field_label: str) -> str:
+    """Strip surrounding whitespace and reject blank required strings with 400."""
+    cleaned = value.strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail=f"{field_label} cannot be empty")
+    return cleaned

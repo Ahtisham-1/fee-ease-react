@@ -4,7 +4,13 @@ from sqlmodel import col, select
 from app.database import SessionDep
 from app.models.pagination import PaginatedResponse, paginate_query
 from app.models.parent import ParentBlueprint, ParentUpdate, ParentCreate
-from app.security import CurrentUser, normalize_phone_or_400, require_admin
+from app.models.student import StudentBlueprint
+from app.security import (
+    CurrentUser,
+    normalize_phone_or_400,
+    require_admin,
+    require_non_empty_text,
+)
 
 router = APIRouter(
     prefix="/api/parents", tags=["Parents"], dependencies=[Depends(require_admin)]
@@ -16,6 +22,7 @@ router = APIRouter(
 def create_parent(
     payload: ParentCreate, session: SessionDep, current_user: CurrentUser
 ):
+    name = require_non_empty_text(payload.name, "Parent name")
     phone = normalize_phone_or_400(payload.phone)
     if current_user.school_id is None:
         raise HTTPException(status_code=403, detail="Admin is not assigned to a school")
@@ -28,7 +35,7 @@ def create_parent(
     if existing_parent:
         return existing_parent
     parent = ParentBlueprint(
-        name=payload.name, phone=phone, school_id=current_user.school_id
+        name=name, phone=phone, school_id=current_user.school_id
     )
     session.add(parent)
     session.commit()
@@ -74,7 +81,13 @@ def delete_parent(parent_id: int, session: SessionDep, current_user: CurrentUser
     parent = session.get(ParentBlueprint, parent_id)
     if not parent or parent.school_id != current_user.school_id:
         raise HTTPException(status_code=404, detail="Parent not found to be deleted")
-    if parent.students:
+    has_student = session.exec(
+        select(StudentBlueprint).where(
+            StudentBlueprint.parent_id == parent_id,
+            StudentBlueprint.school_id == current_user.school_id,
+        )
+    ).first()
+    if has_student is not None:
         raise HTTPException(
             status_code=409, detail="Cannot delete parent. Remove their students first."
         )
@@ -94,6 +107,10 @@ def update_parent(
     if not parent_db or parent_db.school_id != current_user.school_id:
         raise HTTPException(status_code=404, detail="Parent not found")
     parent_data = parent.model_dump(exclude_unset=True, exclude_none=True)
+    if parent_data.get("name") is not None:
+        parent_data["name"] = require_non_empty_text(
+            parent_data["name"], "Parent name"
+        )
     if parent_data.get("phone") is not None:
         normalized_phone = normalize_phone_or_400(parent_data["phone"])
         duplicate = session.exec(
