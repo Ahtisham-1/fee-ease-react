@@ -18,6 +18,7 @@ from app.models.rate_limit import RateLimitEvent
 from app.models.revoked_token import RevokedToken
 from app.models.school import School
 from app.rate_limiter import WINDOW_SECONDS
+from app.routes import auth
 from app.models.student import StudentBlueprint, StudentCreate, StudentUpdate
 from app.models.user import User
 from app.security import create_access_token, hash_password
@@ -647,3 +648,231 @@ def test_delete_student_and_fee_return_409_when_referenced():
                 if s is not None:
                     session.delete(s)
             session.commit()
+
+
+def test_blank_text_null_patch_and_assign_case_guards():
+    create_db_and_tables()
+    suffix = uuid4().hex[:8]
+    school_id: int | None = None
+    admin_id: int | None = None
+    parent_id: int | None = None
+    student_id: int | None = None
+    fee_id: int | None = None
+
+    with Session(engine) as session:
+        school = School(name=f"Validation Guards School {suffix}")
+        session.add(school)
+        session.commit()
+        session.refresh(school)
+        assert school.id is not None
+        school_id = school.id
+
+        admin = User(
+            email=f"guards-admin-{suffix}@example.com",
+            hashed_password=hash_password("StrongPass1"),
+            role="admin",
+            school_id=school_id,
+        )
+        session.add(admin)
+        session.commit()
+        session.refresh(admin)
+        assert admin.id is not None
+        admin_id = admin.id
+        headers = {
+            "Authorization": f"Bearer {create_access_token({'sub': admin.email, 'role': 'admin'})}"
+        }
+
+    try:
+        with TestClient(app) as client:
+            assert (
+                client.post(
+                    "/api/parents/",
+                    headers=headers,
+                    json={"name": "   ", "phone": "9876543210"},
+                ).status_code
+                == 400
+            )
+            parent_res = client.post(
+                "/api/parents/",
+                headers=headers,
+                json={"name": "  Parent One  ", "phone": "9876543210"},
+            )
+            assert parent_res.status_code == 200
+            parent_id = parent_res.json()["id"]
+            assert parent_res.json()["name"] == "Parent One"
+
+            assert (
+                client.patch(
+                    f"/api/parents/{parent_id}",
+                    headers=headers,
+                    json={"name": "   "},
+                ).status_code
+                == 400
+            )
+            assert (
+                client.post(
+                    "/api/students/",
+                    headers=headers,
+                    json={
+                        "student_name": "   ",
+                        "phone": "9876543211",
+                        "grade": "Class 5",
+                        "tuition_fee": 1200,
+                        "parent_id": parent_id,
+                    },
+                ).status_code
+                == 400
+            )
+
+            student_res = client.post(
+                "/api/students/",
+                headers=headers,
+                json={
+                    "student_name": "  Child One  ",
+                    "phone": "9876543211",
+                    "grade": "  Class 5  ",
+                    "tuition_fee": 1200,
+                    "parent_id": parent_id,
+                },
+            )
+            assert student_res.status_code == 200
+            student_id = student_res.json()["id"]
+            assert student_res.json()["student_name"] == "Child One"
+            assert student_res.json()["grade"] == "Class 5"
+
+            assert (
+                client.delete(f"/api/parents/{parent_id}", headers=headers).status_code
+                == 409
+            )
+
+            null_student_patch = client.patch(
+                f"/api/students/{student_id}",
+                headers=headers,
+                json={"student_name": None, "grade": None},
+            )
+            assert null_student_patch.status_code == 200
+            assert null_student_patch.json()["student_name"] == "Child One"
+            assert null_student_patch.json()["grade"] == "Class 5"
+
+            assert (
+                client.patch(
+                    f"/api/students/{student_id}",
+                    headers=headers,
+                    json={"grade": "   "},
+                ).status_code
+                == 400
+            )
+
+            assign_res = client.post(
+                "/api/fees/assign",
+                headers=headers,
+                json={
+                    "target_class": " Class 5 ",
+                    "target_month": " January ",
+                    "assign_fees": 1500,
+                    "academic_year": 2026,
+                },
+            )
+            assert assign_res.status_code == 200
+
+            dup_assign = client.post(
+                "/api/fees/assign",
+                headers=headers,
+                json={
+                    "target_class": "Class 5",
+                    "target_month": "january",
+                    "assign_fees": 1500,
+                    "academic_year": 2026,
+                },
+            )
+            assert dup_assign.status_code == 409
+
+            with Session(engine) as session:
+                fee = session.exec(
+                    select(FeeObligation).where(
+                        FeeObligation.student_id == student_id,
+                        FeeObligation.school_id == school_id,
+                    )
+                ).first()
+                assert fee is not None
+                fee_id = fee.id
+                assert fee.month == "January"
+
+            null_fee_patch = client.patch(
+                f"/api/fees/{fee_id}",
+                headers=headers,
+                json={"fee_amount": None, "month": None},
+            )
+            assert null_fee_patch.status_code == 200
+            assert null_fee_patch.json()["fee_amount"] == 1500
+            assert null_fee_patch.json()["month"] == "January"
+    finally:
+        with Session(engine) as session:
+            for model, row_id in (
+                (FeeObligation, fee_id),
+                (StudentBlueprint, student_id),
+                (ParentBlueprint, parent_id),
+                (User, admin_id),
+            ):
+                if row_id is not None:
+                    row = session.get(model, row_id)
+                    if row is not None:
+                        session.delete(row)
+            session.flush()
+            if school_id is not None:
+                s = session.get(School, school_id)
+                if s is not None:
+                    session.delete(s)
+            session.commit()
+
+
+def test_auth_rejects_malformed_email_and_invalid_phone_with_400(monkeypatch):
+    create_db_and_tables()
+    suffix = uuid4().hex[:8]
+    user_id: int | None = None
+    monkeypatch.setattr(auth, "is_rate_limited", lambda _ip: False)
+
+    with Session(engine) as session:
+        user = User(
+            email=f"phone-400-{suffix}@example.com",
+            hashed_password=hash_password("StrongPass1"),
+            role="parent",
+        )
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        assert user.id is not None
+        user_id = user.id
+        headers = {
+            "Authorization": f"Bearer {create_access_token({'sub': user.email, 'role': 'parent'})}"
+        }
+
+    try:
+        with TestClient(app) as client:
+            for bad_email in ("not-an-email", "   ", "bad @example.com"):
+                reg_res = client.post(
+                    "/api/auth/register",
+                    json={"email": bad_email, "password": "StrongPass1"},
+                )
+                assert reg_res.status_code == 400
+
+            send_res = client.post(
+                "/api/auth/phone/send-otp",
+                headers=headers,
+                json={"phone": "123"},
+            )
+            assert send_res.status_code == 400
+
+            verify_res = client.post(
+                "/api/auth/phone/verify-otp",
+                headers=headers,
+                json={"phone": "not-a-phone", "otp_code": "123456"},
+            )
+            assert verify_res.status_code == 400
+    finally:
+        with Session(engine) as session:
+            if user_id is not None:
+                saved_user = session.get(User, user_id)
+                if saved_user is not None:
+                    session.delete(saved_user)
+                session.commit()
