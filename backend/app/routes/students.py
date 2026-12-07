@@ -1,5 +1,3 @@
-from typing import Annotated
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import col, select
 
@@ -14,6 +12,7 @@ from app.security import (
     get_current_user,
     normalize_phone_or_400,
     require_admin,
+    require_non_empty_text,
 )
 
 router = APIRouter(
@@ -69,6 +68,10 @@ def create_student(
         if not parent or parent.school_id != current_user.school_id:
             raise HTTPException(status_code=404, detail="Parent not found")
     student_data = payload.model_dump()
+    student_data["student_name"] = require_non_empty_text(
+        payload.student_name, "Student name"
+    )
+    student_data["grade"] = require_non_empty_text(payload.grade, "Grade")
     student_data["phone"] = normalize_phone_or_400(payload.phone)
     student = StudentBlueprint(**student_data, school_id=current_user.school_id)
     # Put it in the cart
@@ -92,7 +95,7 @@ def read_one_student(
         return student
     if current_user.role == "parent" and current_user.parent_id != student.parent_id:
         raise HTTPException(
-            status_code=403, detail="You cannot access another students detials"
+            status_code=403, detail="You cannot access another students details"
         )
     return student
 
@@ -111,7 +114,13 @@ def update_student(
     student_db = session.get(StudentBlueprint, student_id)
     if not student_db or student_db.school_id != current_user.school_id:
         raise HTTPException(status_code=404, detail="Student not found")
-    student_data = student.model_dump(exclude_unset=True)
+    student_data = student.model_dump(exclude_unset=True, exclude_none=True)
+    if student_data.get("student_name") is not None:
+        student_data["student_name"] = require_non_empty_text(
+            student_data["student_name"], "Student name"
+        )
+    if student_data.get("grade") is not None:
+        student_data["grade"] = require_non_empty_text(student_data["grade"], "Grade")
     if student_data.get("phone") is not None:
         student_data["phone"] = normalize_phone_or_400(student_data["phone"])
     if student_data.get("parent_id") is not None:
