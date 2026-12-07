@@ -8,7 +8,12 @@ from app.models.fee import AssignFeesPayload, FeeCreate, FeeObligation, FeeUpdat
 from app.models.pagination import PaginatedResponse, paginate_query
 from app.models.payment import Payment
 from app.models.student import StudentBlueprint
-from app.security import CurrentUser, get_current_user, require_admin
+from app.security import (
+    CurrentUser,
+    get_current_user,
+    require_admin,
+    require_non_empty_text,
+)
 
 router = APIRouter(
     prefix="/api/fees", tags=["Fees"], dependencies=[Depends(get_current_user)]
@@ -23,7 +28,10 @@ def create_fees(payload: FeeCreate, session: SessionDep, current_user: CurrentUs
     student = session.get(StudentBlueprint, payload.student_id)
     if not student or student.school_id != current_user.school_id:
         raise HTTPException(status_code=404, detail="Student not found")
-    fee = FeeObligation(**payload.model_dump(), school_id=student.school_id)
+    fee_data = payload.model_dump()
+    fee_data["month"] = require_non_empty_text(payload.month, "Month")
+    fee_data["fee_type"] = require_non_empty_text(payload.fee_type, "Fee type")
+    fee = FeeObligation(**fee_data, school_id=student.school_id)
     session.add(fee)
     session.commit()
     session.refresh(fee)
@@ -102,7 +110,9 @@ def update_fees(
         raise HTTPException(
             status_code=404, detail="Fees detail not found to be updated"
         )
-    fee_data = feeobligation.model_dump(exclude_unset=True)
+    fee_data = feeobligation.model_dump(exclude_unset=True, exclude_none=True)
+    if fee_data.get("month") is not None:
+        fee_data["month"] = require_non_empty_text(fee_data["month"], "Month")
     fee_db.sqlmodel_update(fee_data)
     session.add(fee_db)
     session.commit()
@@ -140,9 +150,11 @@ def assign_fees(
 ):
     if current_user.school_id is None:
         raise HTTPException(status_code=403, detail="Admin is not assigned to a school")
+    target_class = require_non_empty_text(payload.target_class, "Target class")
+    target_month = require_non_empty_text(payload.target_month, "Target month")
     students = session.exec(
         select(StudentBlueprint).where(
-            StudentBlueprint.grade == payload.target_class,
+            StudentBlueprint.grade == target_class,
             StudentBlueprint.school_id == current_user.school_id,
         )
     ).all()
@@ -151,7 +163,7 @@ def assign_fees(
     for x in students:
         for existing_fees in x.feeobligation:
             if (
-                existing_fees.month == payload.target_month
+                existing_fees.month.strip().lower() == target_month.lower()
                 and existing_fees.academic_year == payload.academic_year
             ):
                 raise HTTPException(409, detail="Fees already assigned for this class")
@@ -159,7 +171,7 @@ def assign_fees(
             student_id=x.id,
             school_id=x.school_id,
             fee_amount=payload.assign_fees,
-            month=payload.target_month,
+            month=target_month,
             academic_year=payload.academic_year,
             fee_type="tuition+transport" if x.has_transport else "tuition",
             fee_status="pending",
