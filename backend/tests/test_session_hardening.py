@@ -12,6 +12,8 @@ from app.models.rate_limit import RateLimitEvent
 from app.models.revoked_token import RevokedToken
 from app.models.school import School
 from app.models.user import User
+from app.rate_limiter import LOGIN_FAIL_LIMIT, VERIFY_FAIL_IP_LIMIT
+from app.routes import auth as auth_routes
 from app.security import (
     ALGORITHM,
     SECRET_KEY,
@@ -282,4 +284,177 @@ def test_me_and_logout_revoke_token_and_block_deleted_user():
                 school = session.get(School, school_id)
                 if school is not None:
                     session.delete(school)
+            session.commit()
+
+
+def test_login_rate_limits_failed_attempts_and_runs_timing_guard(monkeypatch):
+    create_db_and_tables()
+    suffix = uuid4().hex[:8]
+    test_ip = f"198.51.100.{int(suffix[:2], 16) % 200 + 10}"
+    email = f"ratelimit-login-{suffix}@example.com"
+    monkeypatch.setattr(auth_routes, "get_client_ip", lambda _req: test_ip)
+
+    school_id: int | None = None
+    user_id: int | None = None
+    verify_calls = {"count": 0}
+    real_verify = auth_routes.verify_password
+
+    def counted_verify(plain: str, hashed: str) -> bool:
+        verify_calls["count"] += 1
+        return real_verify(plain, hashed)
+
+    monkeypatch.setattr(auth_routes, "verify_password", counted_verify)
+
+    with Session(engine) as session:
+        school = School(name=f"Login Rate Limit School {suffix}")
+        session.add(school)
+        session.flush()
+        assert school.id is not None
+        school_id = school.id
+
+        user = User(
+            email=email,
+            hashed_password=hash_password("StrongPass1"),
+            role="admin",
+            school_id=school_id,
+        )
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        assert user.id is not None
+        user_id = user.id
+
+    missing_email = f"missing-{suffix}@example.com"
+    try:
+        with TestClient(app) as client:
+            unknown_res = client.post(
+                "/api/auth/login",
+                data={"username": missing_email, "password": "WrongPassword1"},
+            )
+            assert unknown_res.status_code == 401
+            assert verify_calls["count"] == 1
+
+            for _ in range(LOGIN_FAIL_LIMIT):
+                fail_res = client.post(
+                    "/api/auth/login",
+                    data={"username": email, "password": "WrongPassword1"},
+                )
+                assert fail_res.status_code == 401
+
+            locked_res = client.post(
+                "/api/auth/login",
+                data={"username": email, "password": "StrongPass1"},
+            )
+            assert locked_res.status_code == 429
+    finally:
+        with Session(engine) as session:
+            session.exec(
+                delete(RateLimitEvent).where(
+                    col(RateLimitEvent.ip_address).in_(
+                        [
+                            f"login-ip:{test_ip}",
+                            f"login-fail:{email}",
+                            f"login-fail:{missing_email}",
+                            f"login-fail-ip:{test_ip}",
+                        ]
+                    )
+                )
+            )
+            if user_id is not None:
+                saved_user = session.get(User, user_id)
+                if saved_user is not None:
+                    session.delete(saved_user)
+                session.flush()
+            if school_id is not None:
+                saved_school = session.get(School, school_id)
+                if saved_school is not None:
+                    session.delete(saved_school)
+            session.commit()
+
+
+def test_verify_otp_and_phone_verify_otp_rate_limit_failures(monkeypatch):
+    create_db_and_tables()
+    suffix = uuid4().hex[:8]
+    test_ip = f"203.0.113.{int(suffix[:2], 16) % 200 + 10}"
+    monkeypatch.setattr(auth_routes, "get_client_ip", lambda _req: test_ip)
+
+    school_id: int | None = None
+    user_id: int | None = None
+    email = f"verify-limit-{suffix}@example.com"
+
+    with Session(engine) as session:
+        school = School(name=f"Verify Limit School {suffix}")
+        session.add(school)
+        session.flush()
+        assert school.id is not None
+        school_id = school.id
+
+        user = User(
+            email=email,
+            hashed_password=hash_password("StrongPass1"),
+            role="parent",
+            school_id=school_id,
+        )
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        assert user.id is not None
+        user_id = user.id
+
+        parent_headers = {
+            "Authorization": f"Bearer {create_access_token({'sub': user.email, 'role': 'parent'})}"
+        }
+
+    try:
+        with TestClient(app) as client:
+            for i in range(VERIFY_FAIL_IP_LIMIT):
+                res = client.post(
+                    "/api/auth/verify_otp",
+                    json={"email": f"nobody-{i}-{suffix}@example.com", "otp_code": "123456"},
+                )
+                assert res.status_code == 404
+
+            blocked_email_verify = client.post(
+                "/api/auth/verify_otp",
+                json={"email": f"nobody-last-{suffix}@example.com", "otp_code": "123456"},
+            )
+            assert blocked_email_verify.status_code == 429
+
+            for i in range(VERIFY_FAIL_IP_LIMIT):
+                res = client.post(
+                    "/api/auth/phone/verify-otp",
+                    headers=parent_headers,
+                    json={"phone": f"+9198{int(suffix[:6], 16) % 1000000:06d}{i:02d}", "otp_code": "123456"},
+                )
+                assert res.status_code == 404
+
+            blocked_phone_verify = client.post(
+                "/api/auth/phone/verify-otp",
+                headers=parent_headers,
+                json={"phone": "+919876543299", "otp_code": "123456"},
+            )
+            assert blocked_phone_verify.status_code == 429
+    finally:
+        with Session(engine) as session:
+            session.exec(
+                delete(RateLimitEvent).where(
+                    col(RateLimitEvent.ip_address).in_(
+                        [
+                            f"verify-email-ip:{test_ip}",
+                            f"verify-email-fail-ip:{test_ip}",
+                            f"verify-phone-ip:{test_ip}",
+                            f"verify-phone-fail-ip:{test_ip}",
+                        ]
+                    )
+                )
+            )
+            if user_id is not None:
+                saved_user = session.get(User, user_id)
+                if saved_user is not None:
+                    session.delete(saved_user)
+                session.flush()
+            if school_id is not None:
+                saved_school = session.get(School, school_id)
+                if saved_school is not None:
+                    session.delete(saved_school)
             session.commit()

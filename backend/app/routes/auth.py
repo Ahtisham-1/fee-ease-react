@@ -15,7 +15,16 @@ from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP, PhoneOTPRequest, PhoneOTPVerifyRequest
 from app.models.school import School
 from app.models.user import AdminCreate, Token, User, UserRegister, UserResponse
-from app.rate_limiter import get_client_ip, is_rate_limited
+from app.rate_limiter import (
+    LOGIN_FAIL_IP_LIMIT,
+    LOGIN_FAIL_LIMIT,
+    LOGIN_IP_LIMIT,
+    VERIFY_FAIL_IP_LIMIT,
+    VERIFY_IP_LIMIT,
+    check_rate_limit,
+    get_client_ip,
+    is_rate_limited,
+)
 from app.security import (
     CurrentUser,
     create_access_token,
@@ -39,6 +48,48 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 EMAIL_OTP_EXPIRY_MINUTES = 5
 PENDING_REGISTRATION_EXPIRY_MINUTES = 15
+_DUMMY_PASSWORD_HASH = hash_password("dummy-timing-guard-password")
+
+
+def _enforce_login_rate_limits(client_ip: str, email: str) -> None:
+    if (
+        check_rate_limit(f"login-ip:{client_ip}", limit=LOGIN_IP_LIMIT)
+        or check_rate_limit(
+            f"login-fail:{email}", limit=LOGIN_FAIL_LIMIT, record=False
+        )
+        or check_rate_limit(
+            f"login-fail-ip:{client_ip}", limit=LOGIN_FAIL_IP_LIMIT, record=False
+        )
+    ):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many login attempts. Please try again later.",
+        )
+
+
+def _record_failed_login(client_ip: str, email: str) -> None:
+    check_rate_limit(f"login-fail:{email}", limit=LOGIN_FAIL_LIMIT, record=True)
+    check_rate_limit(
+        f"login-fail-ip:{client_ip}", limit=LOGIN_FAIL_IP_LIMIT, record=True
+    )
+
+
+def _enforce_verify_rate_limits(scope: str, client_ip: str) -> None:
+    if check_rate_limit(
+        f"{scope}-ip:{client_ip}", limit=VERIFY_IP_LIMIT
+    ) or check_rate_limit(
+        f"{scope}-fail-ip:{client_ip}", limit=VERIFY_FAIL_IP_LIMIT, record=False
+    ):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many verification attempts. Please try again later.",
+        )
+
+
+def _record_failed_verify(scope: str, client_ip: str) -> None:
+    check_rate_limit(
+        f"{scope}-fail-ip:{client_ip}", limit=VERIFY_FAIL_IP_LIMIT, record=True
+    )
 
 
 # Email OTP
@@ -123,11 +174,20 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
 
 @router.post("/login", response_model=Token)
 def login_user(
-    form_data: Annotated[OAuth2PasswordRequestForm, Depends()], session: SessionDep
+    form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
+    session: SessionDep,
+    request: Request,
 ):
     email = normalize_email(form_data.username)
+    client_ip = get_client_ip(request)
+    _enforce_login_rate_limits(client_ip, email)
+
     user = session.exec(select(User).where(User.email == email)).first()
-    if not user or not verify_password(form_data.password, user.hashed_password):
+    candidate_hash = user.hashed_password if user is not None else _DUMMY_PASSWORD_HASH
+    password_valid = verify_password(form_data.password, candidate_hash)
+
+    if not user or not password_valid:
+        _record_failed_login(client_ip, email)
         raise HTTPException(
             status_code=401,
             detail="Incorrect email or password",
@@ -160,10 +220,14 @@ def logout_user(
 
 @router.post("/verify_otp")
 def verify_otp_email(
-    request: OTPVerifyRequest,
+    payload: OTPVerifyRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ):
-    email = normalize_email_or_400(request.email)
+    client_ip = get_client_ip(request)
+    _enforce_verify_rate_limits("verify-email", client_ip)
+
+    email = normalize_email_or_400(payload.email)
     db_otp = session.exec(
         select(OTP)
         .where(OTP.email == email)
@@ -172,9 +236,11 @@ def verify_otp_email(
     ).first()
 
     if db_otp is None:
+        _record_failed_verify("verify-email", client_ip)
         raise HTTPException(status_code=404, detail="No OTP found request a OTP first")
 
     if db_otp.is_used:
+        _record_failed_verify("verify-email", client_ip)
         raise HTTPException(
             status_code=400, detail="OTP has been already used request a new one"
         )
@@ -186,18 +252,21 @@ def verify_otp_email(
         expires_at = expires_at.replace(tzinfo=timezone.utc)
 
     if current_time >= expires_at:
+        _record_failed_verify("verify-email", client_ip)
         raise HTTPException(
             status_code=400, detail="OTP has expired. Please request a new one."
         )
 
     if db_otp.attempts >= 3:
+        _record_failed_verify("verify-email", client_ip)
         raise HTTPException(
             status_code=429, detail="Too many failed attempts. This code is now locked."
         )
-    submitted_otp_hash = protect_otp(request.otp_code.strip(), email)
+    submitted_otp_hash = protect_otp(payload.otp_code.strip(), email)
     if not hmac.compare_digest(submitted_otp_hash, db_otp.otp_hash):
         db_otp.attempts += 1
         session.commit()
+        _record_failed_verify("verify-email", client_ip)
         raise HTTPException(status_code=400, detail="Invalid")
     pending_user = session.exec(
         select(PendingRegistration).where(PendingRegistration.email == email)
@@ -302,10 +371,16 @@ def send_phone_otp(
 
 @router.post("/phone/verify-otp")
 def verify_phone_otp(
-    payload: PhoneOTPVerifyRequest, current_user: CurrentUser, session: SessionDep
+    payload: PhoneOTPVerifyRequest,
+    current_user: CurrentUser,
+    session: SessionDep,
+    request: Request,
 ):
     if current_user.id is None:
         raise HTTPException(500, detail="Authenticated user has no database ID")
+
+    client_ip = get_client_ip(request)
+    _enforce_verify_rate_limits("verify-phone", client_ip)
 
     phone_number = normalize_phone_or_400(payload.phone)
     phone_otp = session.exec(
@@ -319,9 +394,11 @@ def verify_phone_otp(
     ).first()
 
     if phone_otp is None:
+        _record_failed_verify("verify-phone", client_ip)
         raise HTTPException(404, detail="No phone verification request found")
 
     if phone_otp.is_used:
+        _record_failed_verify("verify-phone", client_ip)
         raise HTTPException(400, detail="This verification code has already been used")
 
     now = datetime.now(timezone.utc)
@@ -330,8 +407,10 @@ def verify_phone_otp(
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
     if now >= expires_at:
+        _record_failed_verify("verify-phone", client_ip)
         raise HTTPException(400, detail="This verification code has expired")
     if phone_otp.attempts >= 3:
+        _record_failed_verify("verify-phone", client_ip)
         raise HTTPException(429, detail="Too many failed attempts. This code is locked")
 
     expected_hash = protect_otp(payload.otp_code.strip(), phone_number)
@@ -340,6 +419,7 @@ def verify_phone_otp(
         phone_otp.attempts += 1
         session.add(phone_otp)
         session.commit()
+        _record_failed_verify("verify-phone", client_ip)
         raise HTTPException(status_code=400, detail="Invalid verification code")
     if current_user.parent_id is not None:
         raise HTTPException(
