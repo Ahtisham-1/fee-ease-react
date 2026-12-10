@@ -1,10 +1,14 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
 from app.database import SessionDep
 from app.models.fee import FeeObligation
 from app.models.pagination import PaginatedResponse, paginate_query
 from app.models.payment import Payment, PaymentCreate
+from app.models.payment_idempotency import PaymentIdempotency
 from app.models.student import StudentBlueprint
 from app.security import CurrentUser, get_current_user
 
@@ -13,12 +17,56 @@ router = APIRouter(
 )
 
 
+def _resolve_existing_idempotency_payment(
+    session: SessionDep,
+    school_id: int,
+    user_id: int,
+    idempotency_key: str,
+    fee_id: int,
+    amount: int,
+) -> Payment | None:
+    """Return a prior replayed Payment for a key or raise 409 on payload mismatch."""
+    existing_idem = session.exec(
+        select(PaymentIdempotency).where(
+            PaymentIdempotency.school_id == school_id,
+            PaymentIdempotency.user_id == user_id,
+            PaymentIdempotency.idempotency_key == idempotency_key,
+        )
+    ).first()
+    if existing_idem is None:
+        return None
+    if existing_idem.fee_id != fee_id or existing_idem.amount != amount:
+        raise HTTPException(
+            409,
+            detail="Idempotency key already used with different payment details",
+        )
+    return session.get(Payment, existing_idem.payment_id)
+
+
 # Payment Endpoints
 @router.post("/")
 def assign_payments(
-    payload: PaymentCreate, session: SessionDep, current_user: CurrentUser
+    payload: PaymentCreate,
+    session: SessionDep,
+    current_user: CurrentUser,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", max_length=128)
+    ] = None,
 ):
-    payment_db = session.get(FeeObligation, payload.fee_id)
+    if current_user.id is None:
+        raise HTTPException(500, detail="Authenticated user has no database ID")
+
+    cleaned_idempotency_key: str | None = None
+    if idempotency_key is not None:
+        cleaned_idempotency_key = idempotency_key.strip()
+        if not cleaned_idempotency_key:
+            raise HTTPException(400, detail="Idempotency-Key cannot be empty")
+
+    payment_db = session.exec(
+        select(FeeObligation)
+        .where(FeeObligation.id == payload.fee_id)
+        .with_for_update()
+    ).first()
 
     if not payment_db:
         raise HTTPException(status_code=404, detail="Fee record not found")
@@ -30,10 +78,26 @@ def assign_payments(
         or student.school_id != current_user.school_id
     ):
         raise HTTPException(status_code=404, detail="Fee record not found")
-    if payment_db.fee_status == "paid":
-        raise HTTPException(status_code=409, detail="Fee has already paid")
     if current_user.role == "parent" and current_user.parent_id != student.parent_id:
         raise HTTPException(403, detail="Forbidden")
+
+    if payment_db.id is None:
+        raise HTTPException(500, detail="Fee record has no database ID")
+
+    if cleaned_idempotency_key is not None:
+        replayed_payment = _resolve_existing_idempotency_payment(
+            session=session,
+            school_id=payment_db.school_id,
+            user_id=current_user.id,
+            idempotency_key=cleaned_idempotency_key,
+            fee_id=payment_db.id,
+            amount=payload.amount,
+        )
+        if replayed_payment is not None:
+            return replayed_payment
+
+    if payment_db.fee_status == "paid":
+        raise HTTPException(status_code=409, detail="Fee has already paid")
 
     if payload.amount <= 0:
         raise HTTPException(400, detail="The payment amount cannot be zero")
@@ -62,9 +126,37 @@ def assign_payments(
     session.add(payment_db)
     session.add(payment)
     try:
+        session.flush()
+        if cleaned_idempotency_key is not None:
+            if payment.id is None or payment_db.id is None:
+                raise RuntimeError("Missing persisted IDs for idempotency record")
+            session.add(
+                PaymentIdempotency(
+                    school_id=payment_db.school_id,
+                    user_id=current_user.id,
+                    idempotency_key=cleaned_idempotency_key,
+                    fee_id=payment_db.id,
+                    amount=payload.amount,
+                    payment_id=payment.id,
+                )
+            )
         session.commit()
         session.refresh(payment)
         return payment
+    except IntegrityError:
+        session.rollback()
+        if cleaned_idempotency_key is not None and payment_db.id is not None:
+            replayed_payment = _resolve_existing_idempotency_payment(
+                session=session,
+                school_id=payment_db.school_id,
+                user_id=current_user.id,
+                idempotency_key=cleaned_idempotency_key,
+                fee_id=payment_db.id,
+                amount=payload.amount,
+            )
+            if replayed_payment is not None:
+                return replayed_payment
+        raise HTTPException(500, detail="Failed to pay fees due to database errors")
     except Exception:
         session.rollback()
         raise HTTPException(500, detail="Failed to pay fees due to database errors")

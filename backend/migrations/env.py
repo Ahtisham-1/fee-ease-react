@@ -24,6 +24,7 @@ from app.models.email_otp import OTP
 from app.models.fee import FeeObligation
 from app.models.parent import ParentBlueprint
 from app.models.payment import Payment
+from app.models.payment_idempotency import PaymentIdempotency
 from app.models.pending_registration import PendingRegistration
 from app.models.phone_otp import PhoneOTP
 from app.models.rate_limit import RateLimitEvent

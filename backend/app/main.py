@@ -10,6 +10,7 @@ from sqlmodel import Session
 from app.cleanup import cleanup_expired_records
 from app.database import SessionDep, create_db_and_tables, engine
 from app.models.pending_registration import PendingRegistration
+from app.models.payment_idempotency import PaymentIdempotency
 from app.models.phone_otp import PhoneOTP
 from app.models.rate_limit import RateLimitEvent
 from app.models.revoked_token import RevokedToken
