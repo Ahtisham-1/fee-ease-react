@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -102,7 +103,10 @@ def assign_payments(
     if payload.amount <= 0:
         raise HTTPException(400, detail="The payment amount cannot be zero")
     existing_payments = session.exec(
-        select(Payment).where(Payment.fee_id == payload.fee_id)
+        select(Payment).where(
+            Payment.fee_id == payload.fee_id,
+            Payment.status == "SUCCESS",
+        )
     ).all()
     already_paid = sum(p.amount for p in existing_payments)
     remaining_due = payment_db.fee_amount - already_paid
@@ -117,11 +121,11 @@ def assign_payments(
         payment_db.fee_status = "pending"
     payment = Payment(
         amount=payload.amount,
-        date_time=payload.date_time,
+        date_time=datetime.now(timezone.utc).isoformat(),
         fee_id=payment_db.id,
         student_id=student.id,
         school_id=payment_db.school_id,
-        status=payload.status,
+        status="SUCCESS",
     )
     session.add(payment_db)
     session.add(payment)

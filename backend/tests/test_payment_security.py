@@ -264,3 +264,72 @@ def test_payment_idempotency_key_replays_once_and_rejects_mismatch():
             assert payments[0].amount == 400
     finally:
         _cleanup_payment_fixture(ctx)
+
+
+def test_payment_rejects_non_positive_amount_and_ignores_client_status_and_timestamp():
+    ctx = _setup_parent_with_fee(fee_amount=1000)
+    try:
+        with TestClient(app) as client:
+            for bad_amount in (0, -250):
+                res = client.post(
+                    "/api/payments/",
+                    headers=ctx["headers"],
+                    json={
+                        "amount": bad_amount,
+                        "fee_id": ctx["fee_id"],
+                        "student_id": ctx["student_id"],
+                    },
+                )
+                assert res.status_code == 422
+
+            spoofed_time = "1999-01-01T00:00:00Z"
+            paid_res = client.post(
+                "/api/payments/",
+                headers=ctx["headers"],
+                json={
+                    "amount": 500,
+                    "date_time": spoofed_time,
+                    "fee_id": ctx["fee_id"],
+                    "student_id": ctx["student_id"],
+                    "status": "FAILED",
+                },
+            )
+            assert paid_res.status_code == 200
+            data = paid_res.json()
+            assert data["status"] == "SUCCESS"
+            assert data["date_time"] != spoofed_time
+            assert "+" in data["date_time"] or data["date_time"].endswith("Z")
+    finally:
+        _cleanup_payment_fixture(ctx)
+
+
+def test_non_success_payments_do_not_block_remaining_fee_balance():
+    ctx = _setup_parent_with_fee(fee_amount=1000)
+    try:
+        with Session(engine) as session:
+            session.add(
+                Payment(
+                    amount=1000,
+                    date_time="2026-12-01T00:00:00Z",
+                    fee_id=ctx["fee_id"],
+                    student_id=ctx["student_id"],
+                    school_id=ctx["school_id"],
+                    status="FAILED",
+                )
+            )
+            session.commit()
+
+        with TestClient(app) as client:
+            res = client.post(
+                "/api/payments/",
+                headers=ctx["headers"],
+                json={
+                    "amount": 1000,
+                    "fee_id": ctx["fee_id"],
+                    "student_id": ctx["student_id"],
+                },
+            )
+            assert res.status_code == 200
+            assert res.json()["status"] == "SUCCESS"
+    finally:
+        _cleanup_payment_fixture(ctx)

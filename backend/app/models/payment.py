@@ -13,9 +13,9 @@ class Payment(SQLModel, table=True):
 
 
 class PaymentCreate(SQLModel):
-    amount: int
-    date_time: str
+    amount: int = Field(gt=0)
+    date_time: str | None = None
     fee_id: int
-    # The route uses the fee's student, even if a client sends another student ID.
+    # The route uses the fee's student and sets server-authoritative status/timestamp.
     student_id: int
-    status: str
+    status: str | None = None
