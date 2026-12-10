@@ -22,6 +22,11 @@ from app.models.user import User
 load_dotenv()
 SECRET_KEY = os.getenv("SECRET_KEY", "")
 ALGORITHM = os.getenv("ALGORITHM", "HS256")
+ALLOWED_JWT_ALGORITHMS = {"HS256"}
+if ALGORITHM not in ALLOWED_JWT_ALGORITHMS:
+    raise RuntimeError(f"Unsupported JWT ALGORITHM: {ALGORITHM}")
+JWT_ISSUER = "feeease-api"
+JWT_AUDIENCE = "feeease-client"
 OTP_SECRET = os.getenv("PHONE_OTP_SECRET")
 if not SECRET_KEY:
     raise RuntimeError("SECRET_KEY environment variable is not set")
@@ -63,6 +68,8 @@ def create_access_token(data: dict) -> str:
             "iat": now,
             "exp": expire,
             "token_type": "access",
+            "iss": JWT_ISSUER,
+            "aud": JWT_AUDIENCE,
         }
     )
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
@@ -81,7 +88,9 @@ def decode_access_token(token: str) -> dict:
             token,
             SECRET_KEY,
             algorithms=[ALGORITHM],
-            options={"require": ["exp", "sub", "jti", "token_type"]},
+            issuer=JWT_ISSUER,
+            audience=JWT_AUDIENCE,
+            options={"require": ["exp", "sub", "jti", "token_type", "iss", "aud"]},
         )
     except jwt.InvalidTokenError as exc:
         raise credentials_exception from exc

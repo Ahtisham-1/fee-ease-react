@@ -3,15 +3,33 @@ from datetime import datetime, timedelta, timezone
 from threading import Barrier
 from uuid import uuid4
 
+import pytest
 from app.database import engine
 from app.main import app
 from app.models.parent import ParentBlueprint
 from app.models.phone_otp import PhoneOTP
+from app.models.rate_limit import RateLimitEvent
 from app.models.school import School
 from app.models.user import User
 from app.security import create_access_token, protect_otp
 from fastapi.testclient import TestClient
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, delete, select
+
+
+@pytest.fixture(autouse=True)
+def _reset_testclient_phone_verify_rate_limits():
+    keys = ["verify-phone-ip:testclient", "verify-phone-fail-ip:testclient"]
+    with Session(engine) as session:
+        session.exec(
+            delete(RateLimitEvent).where(col(RateLimitEvent.ip_address).in_(keys))
+        )
+        session.commit()
+    yield
+    with Session(engine) as session:
+        session.exec(
+            delete(RateLimitEvent).where(col(RateLimitEvent.ip_address).in_(keys))
+        )
+        session.commit()
 
 
 def test_two_requests_cannot_use_the_same_otp():
@@ -723,4 +741,64 @@ def test_duplicate_parent_phone_is_rejected():
                 session.delete(saved_school)
                 session.flush()
 
+            session.commit()
+
+
+def test_admin_account_rejected_from_phone_otp_endpoints():
+    suffix = uuid4().hex[:8]
+    school_id: int | None = None
+    admin_id: int | None = None
+    admin_email = f"phone-otp-admin-{suffix}@example.com"
+
+    with Session(engine) as session:
+        school = School(name=f"Phone OTP Role School {suffix}")
+        session.add(school)
+        session.commit()
+        session.refresh(school)
+        assert school.id is not None
+        school_id = school.id
+
+        admin = User(
+            email=admin_email,
+            hashed_password="not-used",
+            role="admin",
+            school_id=school_id,
+        )
+        session.add(admin)
+        session.commit()
+        session.refresh(admin)
+        assert admin.id is not None
+        admin_id = admin.id
+
+    admin_headers = {
+        "Authorization": f"Bearer {create_access_token({'sub': admin_email, 'role': 'admin'})}"
+    }
+
+    try:
+        with TestClient(app) as client:
+            send_res = client.post(
+                "/api/auth/phone/send-otp",
+                headers=admin_headers,
+                json={"phone": "+919876543210"},
+            )
+            assert send_res.status_code == 403
+
+            verify_res = client.post(
+                "/api/auth/phone/verify-otp",
+                headers=admin_headers,
+                json={"phone": "+919876543210", "otp_code": "123456"},
+            )
+            assert verify_res.status_code == 403
+    finally:
+        with Session(engine) as session:
+            if admin_id is not None:
+                saved_admin = session.get(User, admin_id)
+                if saved_admin is not None:
+                    session.delete(saved_admin)
+                session.flush()
+            if school_id is not None:
+                saved_school = session.get(School, school_id)
+                if saved_school is not None:
+                    session.delete(saved_school)
+                session.flush()
             session.commit()

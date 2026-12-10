@@ -116,6 +116,20 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
     existing_user = session.exec(select(User).where(User.email == email)).first()
     if existing_user:
         raise HTTPException(status_code=409, detail="Email already registered")
+    pending_rows = session.exec(
+        select(PendingRegistration).where(PendingRegistration.email == email)
+    ).all()
+    for pending in pending_rows:
+        pending_expires_at = pending.expires_at
+        if pending_expires_at.tzinfo is None:
+            pending_expires_at = pending_expires_at.replace(tzinfo=timezone.utc)
+        if now < pending_expires_at and not verify_password(
+            payload.password, pending.hashed_password
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Email verification is already pending. Use the original password to resend.",
+            )
     if latest_otp:
         created_at = latest_otp.created_at
         if created_at.tzinfo is None:
@@ -137,9 +151,6 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
         )
 
     # Clear previous pending signups and invalidate any older unused OTPs.
-    pending_rows = session.exec(
-        select(PendingRegistration).where(PendingRegistration.email == email)
-    ).all()
     for pending in pending_rows:
         session.delete(pending)
 
@@ -302,6 +313,8 @@ def send_phone_otp(
     session: SessionDep,
     request: Request,
 ):
+    if current_user.role != "parent":
+        raise HTTPException(status_code=403, detail="Only parent accounts can verify a phone number")
     ip_address = get_client_ip(request)
     rate_limited = is_rate_limited(ip_address)
     if rate_limited is True:
@@ -376,6 +389,8 @@ def verify_phone_otp(
     session: SessionDep,
     request: Request,
 ):
+    if current_user.role != "parent":
+        raise HTTPException(status_code=403, detail="Only parent accounts can verify a phone number")
     if current_user.id is None:
         raise HTTPException(500, detail="Authenticated user has no database ID")
 

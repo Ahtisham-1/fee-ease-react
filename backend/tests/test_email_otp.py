@@ -3,15 +3,33 @@ from datetime import datetime, timedelta, timezone
 from threading import Barrier
 from uuid import uuid4
 
+import pytest
 from app.database import engine
 from app.main import app
 from app.models.email_otp import OTP
 from app.models.pending_registration import PendingRegistration
+from app.models.rate_limit import RateLimitEvent
 from app.models.revoked_token import RevokedToken
 from app.models.user import User
 from app.routes import auth
 from fastapi.testclient import TestClient
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, delete, select
+
+
+@pytest.fixture(autouse=True)
+def _reset_testclient_email_verify_rate_limits():
+    keys = ["verify-email-ip:testclient", "verify-email-fail-ip:testclient"]
+    with Session(engine) as session:
+        session.exec(
+            delete(RateLimitEvent).where(col(RateLimitEvent.ip_address).in_(keys))
+        )
+        session.commit()
+    yield
+    with Session(engine) as session:
+        session.exec(
+            delete(RateLimitEvent).where(col(RateLimitEvent.ip_address).in_(keys))
+        )
+        session.commit()
 
 
 def _cleanup_email_records(email: str) -> None:
@@ -425,4 +443,86 @@ def test_app_lifespan_prunes_stale_expired_records():
                 select(RevokedToken).where(col(RevokedToken.jti).in_([stale_jti, fresh_jti]))
             ).all():
                 session.delete(token)
+            session.commit()
+
+
+def test_active_pending_registration_rejects_different_password_overwrite(monkeypatch):
+    from app.models.rate_limit import RateLimitEvent
+    from sqlmodel import delete
+
+    suffix = uuid4().hex[:8]
+    email = f"pending-hijack-{suffix}@example.com"
+    test_ip = f"198.51.100.{int(suffix[:2], 16) % 200 + 10}"
+    sent_codes: list[str] = []
+    codes = iter(["111111", "222222"])
+    monkeypatch.setattr(auth, "is_rate_limited", lambda _ip: False)
+    monkeypatch.setattr(auth, "get_client_ip", lambda _req: test_ip)
+    monkeypatch.setattr(auth, "generate_otp", lambda: next(codes))
+    monkeypatch.setattr(
+        auth, "send_otp_email", lambda recipient_email, otp: sent_codes.append(otp)
+    )
+
+    try:
+        with TestClient(app) as client:
+            first_res = client.post(
+                "/api/auth/register",
+                json={"email": email, "password": "OwnerPass1"},
+            )
+            assert first_res.status_code == 200
+            assert sent_codes == ["111111"]
+
+            with Session(engine) as session:
+                otp_row = session.exec(select(OTP).where(OTP.email == email)).first()
+                assert otp_row is not None
+                otp_row.created_at = datetime.now(timezone.utc) - timedelta(seconds=61)
+                session.add(otp_row)
+                session.commit()
+
+            hijack_res = client.post(
+                "/api/auth/register",
+                json={"email": email, "password": "AttackerPass9"},
+            )
+            assert hijack_res.status_code == 409
+            assert sent_codes == ["111111"]
+
+            owner_resend = client.post(
+                "/api/auth/register",
+                json={"email": email, "password": "OwnerPass1"},
+            )
+            assert owner_resend.status_code == 200
+            assert sent_codes == ["111111", "222222"]
+
+            verify_res = client.post(
+                "/api/auth/verify_otp",
+                json={"email": email, "otp_code": "222222"},
+            )
+            assert verify_res.status_code == 200
+
+            attacker_login = client.post(
+                "/api/auth/login",
+                data={"username": email, "password": "AttackerPass9"},
+            )
+            assert attacker_login.status_code == 401
+
+            owner_login = client.post(
+                "/api/auth/login",
+                data={"username": email, "password": "OwnerPass1"},
+            )
+            assert owner_login.status_code == 200
+    finally:
+        _cleanup_email_records(email)
+        with Session(engine) as session:
+            session.exec(
+                delete(RateLimitEvent).where(
+                    col(RateLimitEvent.ip_address).in_(
+                        [
+                            f"login-ip:{test_ip}",
+                            f"login-fail:{email}",
+                            f"login-fail-ip:{test_ip}",
+                            f"verify-email-ip:{test_ip}",
+                            f"verify-email-fail-ip:{test_ip}",
+                        ]
+                    )
+                )
+            )
             session.commit()

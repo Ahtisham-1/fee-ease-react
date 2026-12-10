@@ -16,6 +16,8 @@ from app.rate_limiter import LOGIN_FAIL_LIMIT, VERIFY_FAIL_IP_LIMIT
 from app.routes import auth as auth_routes
 from app.security import (
     ALGORITHM,
+    JWT_AUDIENCE,
+    JWT_ISSUER,
     SECRET_KEY,
     create_access_token,
     decode_access_token,
@@ -144,12 +146,15 @@ def test_jwt_validation_requires_access_claims_and_jti():
     past = now - timedelta(minutes=5)
 
     invalid_tokens = [
-        jwt.encode({"sub": admin_email, "jti": "id-1", "token_type": "access"}, SECRET_KEY, algorithm=ALGORITHM),
-        jwt.encode({"sub": admin_email, "exp": future, "token_type": "access"}, SECRET_KEY, algorithm=ALGORITHM),
-        jwt.encode({"sub": admin_email, "exp": future, "jti": "id-2", "token_type": "refresh"}, SECRET_KEY, algorithm=ALGORITHM),
-        jwt.encode({"sub": "", "exp": future, "jti": "id-3", "token_type": "access"}, SECRET_KEY, algorithm=ALGORITHM),
-        jwt.encode({"sub": admin_email, "exp": past, "jti": "id-4", "token_type": "access"}, SECRET_KEY, algorithm=ALGORITHM),
-        jwt.encode({"sub": admin_email, "exp": future, "jti": "id-5", "token_type": "access"}, "wrong-secret-key-for-tampered-jwt-check", algorithm=ALGORITHM),
+        jwt.encode({"sub": admin_email, "jti": "id-1", "token_type": "access", "iss": JWT_ISSUER, "aud": JWT_AUDIENCE}, SECRET_KEY, algorithm=ALGORITHM),
+        jwt.encode({"sub": admin_email, "exp": future, "token_type": "access", "iss": JWT_ISSUER, "aud": JWT_AUDIENCE}, SECRET_KEY, algorithm=ALGORITHM),
+        jwt.encode({"sub": admin_email, "exp": future, "jti": "id-2", "token_type": "refresh", "iss": JWT_ISSUER, "aud": JWT_AUDIENCE}, SECRET_KEY, algorithm=ALGORITHM),
+        jwt.encode({"sub": "", "exp": future, "jti": "id-3", "token_type": "access", "iss": JWT_ISSUER, "aud": JWT_AUDIENCE}, SECRET_KEY, algorithm=ALGORITHM),
+        jwt.encode({"sub": admin_email, "exp": past, "jti": "id-4", "token_type": "access", "iss": JWT_ISSUER, "aud": JWT_AUDIENCE}, SECRET_KEY, algorithm=ALGORITHM),
+        jwt.encode({"sub": admin_email, "exp": future, "jti": "id-5", "token_type": "access", "iss": JWT_ISSUER, "aud": JWT_AUDIENCE}, "wrong-secret-key-for-tampered-jwt-check", algorithm=ALGORITHM),
+        jwt.encode({"sub": admin_email, "exp": future, "jti": "id-6", "token_type": "access"}, SECRET_KEY, algorithm=ALGORITHM),
+        jwt.encode({"sub": admin_email, "exp": future, "jti": "id-7", "token_type": "access", "iss": "wrong-issuer", "aud": JWT_AUDIENCE}, SECRET_KEY, algorithm=ALGORITHM),
+        jwt.encode({"sub": admin_email, "exp": future, "jti": "id-8", "token_type": "access", "iss": JWT_ISSUER, "aud": "wrong-audience"}, SECRET_KEY, algorithm=ALGORITHM),
         "not.a.valid.jwt",
     ]
 
@@ -173,6 +178,8 @@ def test_jwt_validation_requires_access_claims_and_jti():
             assert claims["role"] == "admin"
             assert claims["user_id"] == admin_id
             assert claims["token_type"] == "access"
+            assert claims["iss"] == JWT_ISSUER
+            assert claims["aud"] == JWT_AUDIENCE
             assert isinstance(claims["jti"], str) and len(claims["jti"]) > 0
             assert "iat" in claims and "exp" in claims
 
