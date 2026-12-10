@@ -79,7 +79,11 @@ def assign_payments(
         or student.school_id != current_user.school_id
     ):
         raise HTTPException(status_code=404, detail="Fee record not found")
-    if current_user.role == "parent" and current_user.parent_id != student.parent_id:
+    if current_user.role not in {"admin", "parent"}:
+        raise HTTPException(403, detail="Forbidden")
+    if current_user.role == "parent" and (
+        current_user.parent_id is None or current_user.parent_id != student.parent_id
+    ):
         raise HTTPException(403, detail="Forbidden")
 
     if payment_db.id is None:
@@ -206,7 +210,11 @@ def read_student_payments(
     student = session.get(StudentBlueprint, student_id)
     if not student or student.school_id != current_user.school_id:
         raise HTTPException(status_code=404, detail="Student Payment detail not found")
-    if current_user.role == "parent" and current_user.parent_id != student.parent_id:
+    if current_user.role not in {"admin", "parent"}:
+        raise HTTPException(status_code=403, detail="Forbidden you cannot access this ")
+    if current_user.role == "parent" and (
+        current_user.parent_id is None or current_user.parent_id != student.parent_id
+    ):
         raise HTTPException(status_code=403, detail="Forbidden you cannot access this ")
     payments = session.exec(
         select(Payment).where(

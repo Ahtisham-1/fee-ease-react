@@ -55,7 +55,7 @@ def _enforce_login_rate_limits(client_ip: str, email: str) -> None:
     if (
         check_rate_limit(f"login-ip:{client_ip}", limit=LOGIN_IP_LIMIT)
         or check_rate_limit(
-            f"login-fail:{email}", limit=LOGIN_FAIL_LIMIT, record=False
+            f"login-fail:{client_ip}:{email}", limit=LOGIN_FAIL_LIMIT, record=False
         )
         or check_rate_limit(
             f"login-fail-ip:{client_ip}", limit=LOGIN_FAIL_IP_LIMIT, record=False
@@ -68,7 +68,9 @@ def _enforce_login_rate_limits(client_ip: str, email: str) -> None:
 
 
 def _record_failed_login(client_ip: str, email: str) -> None:
-    check_rate_limit(f"login-fail:{email}", limit=LOGIN_FAIL_LIMIT, record=True)
+    check_rate_limit(
+        f"login-fail:{client_ip}:{email}", limit=LOGIN_FAIL_LIMIT, record=True
+    )
     check_rate_limit(
         f"login-fail-ip:{client_ip}", limit=LOGIN_FAIL_IP_LIMIT, record=True
     )
@@ -139,6 +141,7 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
             raise HTTPException(
                 status_code=429, detail="Please wait before requesting another OTP"
             )
+    hashed_password = hash_password(payload.password)
     code = generate_otp()
     try:
         send_otp_email(recipient_email=email, otp=code)
@@ -162,7 +165,7 @@ def register_user(payload: UserRegister, session: SessionDep, request: Request):
 
     pending_registration = PendingRegistration(
         email=email,
-        hashed_password=hash_password(payload.password),
+        hashed_password=hashed_password,
         role="parent",
         created_at=now,
         expires_at=now + timedelta(minutes=PENDING_REGISTRATION_EXPIRY_MINUTES),
@@ -279,12 +282,15 @@ def verify_otp_email(
         session.commit()
         _record_failed_verify("verify-email", client_ip)
         raise HTTPException(status_code=400, detail="Invalid")
-    pending_user = session.exec(
-        select(PendingRegistration).where(PendingRegistration.email == email)
-    ).first()
+    pending_rows = session.exec(
+        select(PendingRegistration)
+        .where(PendingRegistration.email == email)
+        .order_by(col(PendingRegistration.id).desc())
+    ).all()
 
-    if not pending_user:
+    if not pending_rows:
         raise HTTPException(status_code=404, detail="No user found for this otp")
+    pending_user = pending_rows[0]
     verified_user = User(
         email=email,
         hashed_password=pending_user.hashed_password,
@@ -294,7 +300,8 @@ def verify_otp_email(
     try:
         session.add(verified_user)
         db_otp.is_used = True
-        session.delete(pending_user)
+        for row in pending_rows:
+            session.delete(row)
         session.commit()
 
     except Exception:

@@ -517,7 +517,7 @@ def test_active_pending_registration_rejects_different_password_overwrite(monkey
                     col(RateLimitEvent.ip_address).in_(
                         [
                             f"login-ip:{test_ip}",
-                            f"login-fail:{email}",
+                            f"login-fail:{test_ip}:{email}",
                             f"login-fail-ip:{test_ip}",
                             f"verify-email-ip:{test_ip}",
                             f"verify-email-fail-ip:{test_ip}",

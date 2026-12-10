@@ -101,10 +101,11 @@ def get_client_ip(request: Request) -> str:
     if not _is_trusted_ip(peer_ip, trusted_networks):
         return str(peer_ip)
 
-    forwarded_for = request.headers.get("x-forwarded-for")
-    if not forwarded_for:
+    forwarded_values = request.headers.getlist("x-forwarded-for")
+    if not forwarded_values:
         return str(peer_ip)
 
+    forwarded_for = ",".join(forwarded_values)
     for raw_hop in reversed(forwarded_for.split(",")):
         hop_ip = _parse_ip(raw_hop)
         if hop_ip is None:

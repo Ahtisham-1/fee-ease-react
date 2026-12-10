@@ -29,7 +29,7 @@ from app.security import (
 def test_validate_password_strength_rules():
     assert validate_password_strength("StrongPass1") == "StrongPass1"
 
-    for weak_password in ("abc123", "onlyletters", "12345678"):
+    for weak_password in ("abc123", "onlyletters", "12345678", "a1" * 37):
         with pytest.raises(ValueError):
             validate_password_strength(weak_password)
 
@@ -332,6 +332,7 @@ def test_login_rate_limits_failed_attempts_and_runs_timing_guard(monkeypatch):
         user_id = user.id
 
     missing_email = f"missing-{suffix}@example.com"
+    other_ip = f"198.51.100.{(int(suffix[:2], 16) + 50) % 200 + 10}"
     try:
         with TestClient(app) as client:
             unknown_res = client.post(
@@ -353,6 +354,19 @@ def test_login_rate_limits_failed_attempts_and_runs_timing_guard(monkeypatch):
                 data={"username": email, "password": "StrongPass1"},
             )
             assert locked_res.status_code == 429
+
+            monkeypatch.setattr(auth_routes, "get_client_ip", lambda _req: other_ip)
+            other_ip_res = client.post(
+                "/api/auth/login",
+                data={"username": email, "password": "StrongPass1"},
+            )
+            assert other_ip_res.status_code == 200
+
+            oversized_login = client.post(
+                "/api/auth/login",
+                data={"username": email, "password": "LongPass1" + "a" * 70},
+            )
+            assert oversized_login.status_code == 401
     finally:
         with Session(engine) as session:
             session.exec(
@@ -360,9 +374,12 @@ def test_login_rate_limits_failed_attempts_and_runs_timing_guard(monkeypatch):
                     col(RateLimitEvent.ip_address).in_(
                         [
                             f"login-ip:{test_ip}",
-                            f"login-fail:{email}",
-                            f"login-fail:{missing_email}",
+                            f"login-ip:{other_ip}",
+                            f"login-fail:{test_ip}:{email}",
+                            f"login-fail:{test_ip}:{missing_email}",
+                            f"login-fail:{other_ip}:{email}",
                             f"login-fail-ip:{test_ip}",
+                            f"login-fail-ip:{other_ip}",
                         ]
                     )
                 )
