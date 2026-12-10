@@ -1,11 +1,12 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 from sqlmodel import Session, select
 
 from app.database import engine
 from app.models.rate_limit import RateLimitEvent
-from app.rate_limiter import REQUEST_LIMIT, WINDOW_SECONDS, is_rate_limited
+from app.rate_limiter import REQUEST_LIMIT, WINDOW_SECONDS, get_client_ip, is_rate_limited
 
 
 def test_rate_limiter_persists_in_database_and_expires_old_windows():
@@ -39,3 +40,26 @@ def test_rate_limiter_persists_in_database_and_expires_old_windows():
             ).all():
                 session.delete(event)
             session.commit()
+
+
+def _fake_request(peer_host: str, x_forwarded_for: str | None = None):
+    headers = {"x-forwarded-for": x_forwarded_for} if x_forwarded_for is not None else {}
+    return SimpleNamespace(client=SimpleNamespace(host=peer_host), headers=headers)
+
+
+def test_get_client_ip_ignores_untrusted_x_forwarded_for(monkeypatch):
+    monkeypatch.setenv("TRUSTED_PROXY_IPS", "127.0.0.1,10.0.0.0/8")
+    req = _fake_request("198.51.100.42", "203.0.113.9, 10.0.0.5")
+    assert get_client_ip(req) == "198.51.100.42"
+
+
+def test_get_client_ip_parses_trusted_proxy_right_to_left(monkeypatch):
+    monkeypatch.setenv("TRUSTED_PROXY_IPS", "127.0.0.1,10.0.0.0/8")
+    req = _fake_request("127.0.0.1", "1.2.3.4, 203.0.113.50, 10.0.0.5")
+    assert get_client_ip(req) == "203.0.113.50"
+
+
+def test_get_client_ip_falls_back_when_forwarded_for_is_malformed(monkeypatch):
+    monkeypatch.setenv("TRUSTED_PROXY_IPS", "127.0.0.1")
+    req = _fake_request("127.0.0.1", "203.0.113.50, not-an-ip")
+    assert get_client_ip(req) == "127.0.0.1"

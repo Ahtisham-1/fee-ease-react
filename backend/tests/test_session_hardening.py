@@ -32,7 +32,7 @@ def test_validate_password_strength_rules():
             validate_password_strength(weak_password)
 
 
-def test_register_and_admin_creation_reject_weak_passwords():
+def test_register_and_admin_creation_reject_weak_passwords(monkeypatch):
     create_db_and_tables()
     suffix = uuid4().hex[:8]
     school_id: int | None = None
@@ -64,11 +64,11 @@ def test_register_and_admin_creation_reject_weak_passwords():
 
     try:
         test_ip = f"198.51.100.{int(suffix[:2], 16) % 200 + 10}"
+        monkeypatch.setattr(auth_routes, "get_client_ip", lambda _req: test_ip)
         with TestClient(app) as client:
             for weak_password in ("short1", "allletters", "12345678"):
                 reg_res = client.post(
                     "/api/auth/register",
-                    headers={"X-Forwarded-For": test_ip},
                     json={
                         "email": f"weak-{suffix}@example.com",
                         "password": weak_password,
